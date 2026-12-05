@@ -56,6 +56,8 @@ def request_quit(source="unknown"):
     except Exception:
         pass
 
+    threading.Timer(1.5, lambda: os._exit(0)).start()
+
     def _sequence():
         time.sleep(0.15)  # 让 DBus 方法回复先发出去
         tray = QUIT.get("tray")
@@ -1203,8 +1205,10 @@ def run_native_gui():
         )
         QUIT["tray"] = state["tray"]
         win.connect("delete-event", lambda w, e: (w.hide(), True)[1])
-        if show:
-            win.show_all()
+        # 关键：即使以 --minimized 启动也要 show_all 一次，否则窗口是空的（黑屏）
+        win.show_all()
+        if not show:
+            win.hide()
         return win
 
     def on_activate(a):
