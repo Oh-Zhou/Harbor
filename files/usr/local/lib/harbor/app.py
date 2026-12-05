@@ -338,6 +338,14 @@ def action(cmd, data):
             return {"ok": True, "delays": group_delay(str(data.get("group", "")))}
         except Exception as e:
             return {"ok": False, "msg": str(e)[:200]}
+    if cmd == "clipboard":
+        # 面板里打字有问题时的兜底：直接读系统剪贴板
+        for c in ("xclip -selection clipboard -o 2>/dev/null", "xsel -b 2>/dev/null"):
+            rc, out = sh(c, 5)
+            if rc == 0 and out.strip():
+                return {"ok": True, "text": out.strip()[:2000]}
+        return {"ok": False, "msg": "剪贴板为空或读取失败"}
+
     if cmd == "mode":
         try:
             api_patch("/configs", {"mode": str(data.get("mode", "rule"))})
@@ -393,6 +401,13 @@ def action(cmd, data):
             return {"ok": True, "msg": "已更新（未启用，切换后生效）"}
         except Exception as e:
             return {"ok": False, "msg": str(e)[:300]}
+    if cmd == "profile-rename":
+        old_name = str(data.get("from", "")).strip()
+        new_name = str(data.get("to", "")).strip()
+        if not old_name or not new_name:
+            return {"ok": False, "msg": "缺少名称"}
+        rc, out = clashctl("profile-rename", old_name, new_name)
+        return {"ok": rc == 0, "msg": out.strip()[-200:], "name": new_name}
     if cmd == "profile-remove":
         name = str(data.get("name", "")).strip()
         rc, out = clashctl("profile-remove", name)
@@ -689,6 +704,14 @@ def run_gui():
 
         try:
             view.connect("web-process-terminated", _on_webkit_terminated)
+        except Exception:
+            pass
+
+        # 让 WebView 一开始就拿到键盘焦点（否则输入框可能收不到按键）
+        try:
+            view.connect("load-changed", lambda v, ev: v.grab_focus())
+            view.connect("map", lambda v: v.grab_focus())
+            GLib.timeout_add(1200, lambda: (view.grab_focus(), False)[1])
         except Exception:
             pass
 

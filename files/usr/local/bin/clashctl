@@ -30,6 +30,38 @@ core_stop() {
   service mihomo stop 2>/dev/null
 }
 
+# 写一份“只有端口和 API、没有节点”的默认配置
+core_write_default() {
+  mkdir -p "$(dirname "$MIHOMO_CFG")"
+  cat > "$MIHOMO_CFG" <<'YAML'
+mixed-port: 7890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+external-controller: 127.0.0.1:9090
+external-ui: ui
+external-ui-name: metacubexd
+secret: ""
+unified-delay: true
+tcp-concurrent: true
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  nameserver: [223.5.5.5, 119.29.29.29]
+external-controller-cors:
+  allow-origins: ["*"]
+  allow-private-network: true
+proxies: []
+proxy-groups: []
+rules:
+  - MATCH,DIRECT
+YAML
+}
+
 fix_cors() {
   [ -f "$MIHOMO_CFG" ] || return 0
   grep -q "^external-controller-cors:" "$MIHOMO_CFG" && return 0
@@ -46,6 +78,7 @@ case "$1" in
   stop)
     core_stop ;;
   fix-cors) fix_cors ;;
+  write-default) core_write_default; echo written ;;
   tun-start)
     TUN_CFG=/usr/local/etc/harbor/tun.json
     [ -f "$TUN_CFG" ] || { echo "缺少 $TUN_CFG" >&2; exit 1; }
@@ -160,10 +193,28 @@ PY
     cat "$PROF/.active" 2>/dev/null ;;
   profile-remove)
     [ -n "$2" ] || exit 1
-    rm -f "$PROF/$2.yaml" "$PROF/$2.url"
     a=$(cat "$PROF/.active" 2>/dev/null)
-    [ "$a" = "$2" ] && rm -f "$PROF/.active"
+    rm -f "$PROF/$2.yaml" "$PROF/$2.url"
+    if [ "$a" = "$2" ]; then
+      rm -f "$PROF/.active"
+      # 删掉的是正在用的配置：没有其它配置了就恢复默认空配置并重启内核，
+      # 否则面板代理页会一直显示已删除配置里的节点。
+      if ! ls "$PROF"/*.yaml >/dev/null 2>&1; then
+        core_write_default
+        core_restart
+      fi
+    fi
     echo removed ;;
+  profile-rename)
+    [ -n "$2" ] && [ -n "$3" ] || { echo "缺少名称" >&2; exit 1; }
+    case "$3" in */*|*\\*) echo "名称不能包含斜杠" >&2; exit 1 ;; esac
+    [ -f "$PROF/$2.yaml" ] || { echo "配置不存在" >&2; exit 1; }
+    [ -e "$PROF/$3.yaml" ] && { echo "同名配置已存在" >&2; exit 1; }
+    mv "$PROF/$2.yaml" "$PROF/$3.yaml"
+    [ -f "$PROF/$2.url" ] && mv "$PROF/$2.url" "$PROF/$3.url"
+    a=$(cat "$PROF/.active" 2>/dev/null)
+    [ "$a" = "$2" ] && echo "$3" > "$PROF/.active"
+    echo renamed ;;
   profile-list)
     mkdir -p "$PROF"
     a=$(cat "$PROF/.active" 2>/dev/null)

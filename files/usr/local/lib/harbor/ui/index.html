@@ -51,7 +51,13 @@ main{flex:1;display:flex;flex-direction:column;min-width:0}
 .kcard .v small{font-size:12px;color:var(--mut);font-weight:400}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px}
 .panel h2{font-size:13.5px;font-weight:600;color:#c9d0de;margin-bottom:10px;display:flex;gap:8px;align-items:center}
-canvas{width:100%;height:130px;display:block}
+canvas{width:100%;height:150px;display:block}
+.legendx{display:flex;gap:16px;margin-left:auto;font-weight:400;font-size:11.5px;color:var(--mut)}
+.legendx .lg{display:flex;align-items:center;gap:5px}
+.legendx .lg i{width:10px;height:3px;border-radius:2px;display:inline-block}
+.legendx .lg.dn i{background:#4f8cff}
+.legendx .lg.up i{background:#2fbf71}
+.legendx .lg b{color:#dbe3f0;font-weight:600}
 .grp{border:1px solid var(--line);border-radius:12px;background:var(--card2);margin-top:10px;overflow:hidden}
 .grpHead{display:flex;align-items:center;gap:9px;padding:10px 12px;cursor:pointer;user-select:none}
 .grpHead:hover{background:rgba(255,255,255,.03)}
@@ -125,7 +131,9 @@ input:focus{border-color:var(--acc)}
         <div class="kcard"><div class="k">内存</div><div class="v" id="mem">-</div></div>
         <div class="kcard"><div class="k">连接数</div><div class="v" id="conn">-</div></div>
       </div>
-      <div class="panel"><h2>实时流量</h2><canvas id="cv"></canvas></div>
+      <div class="panel"><h2>实时流量
+        <span class="legendx"><span class="lg dn"><i></i>下载 <b id="lgDn">0</b></span>
+        <span class="lg up"><i></i>上传 <b id="lgUp">0</b></span></span></h2><canvas id="cv"></canvas></div>
       <div class="panel"><h2>快捷开关</h2>
         <div class="row"><div class="n">系统代理（GTK 应用 + 终端环境变量）</div>
           <div class="v"><span class="sysState">-</span><div class="sw swSys"></div></div></div>
@@ -153,6 +161,7 @@ input:focus{border-color:var(--acc)}
         <div class="field">
           <input type="text" id="subName" placeholder="名称（可选）" style="max-width:180px;flex:0 0 auto">
           <input type="text" id="subUrl" placeholder="https://example.com/subscribe?token=...">
+          <button class="btn" id="bPaste" title="从系统剪贴板粘贴订阅链接">粘贴</button>
           <button class="btn pri" id="bImport">导入</button></div>
         <p class="mut" id="importMsg"></p>
       </div>
@@ -276,18 +285,42 @@ async function loadMeta(){
 }
 function drawChart(){
   const c=$('#cv'); if(!c)return;
-  const w=c.width=c.clientWidth*devicePixelRatio,h=c.height=130*devicePixelRatio;
-  const x=c.getContext('2d');x.clearRect(0,0,w,h);
-  const max=Math.max(1024,...hist.map(d=>Math.max(d.up,d.down)));
-  const line=(k,col)=>{x.beginPath();x.lineWidth=2*devicePixelRatio;x.strokeStyle=col;
-    hist.forEach((d,i)=>{const px=i/59*w,py=h-(d[k]/max)*(h-8)-4;i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke()};
-  line('dn','#4f8cff');line('up','#2fbf71');
+  const w=c.width=c.clientWidth*devicePixelRatio, h=c.height=150*devicePixelRatio;
+  const ctx=c.getContext('2d'); ctx.clearRect(0,0,w,h);
+  if(!hist.length)return;
+  const max=Math.max(1024,...hist.map(d=>Math.max(d.up||0,d.down||0)));
+  // 网格
+  ctx.strokeStyle='rgba(255,255,255,.06)'; ctx.lineWidth=1*devicePixelRatio;
+  for(let i=1;i<=3;i++){const y=h*i/4;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
+  const n=hist.length;
+  const chart=(key,color,fill)=>{
+    const pts=hist.map((d,i)=>{
+      const v=key==='down'?(d.down||d.dn||0):(d.up||0);
+      return [n>1?i/(n-1)*w:0, h-6-(v/max)*(h-16)];
+    });
+    // 面积
+    ctx.beginPath();ctx.moveTo(pts[0][0],h-4);
+    pts.forEach(p=>ctx.lineTo(p[0],p[1]));
+    ctx.lineTo(pts[pts.length-1][0],h-4);ctx.closePath();
+    const g=ctx.createLinearGradient(0,0,0,h);
+    g.addColorStop(0,fill);g.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=g;ctx.fill();
+    // 折线
+    ctx.beginPath();ctx.lineWidth=2*devicePixelRatio;ctx.strokeStyle=color;
+    ctx.lineJoin='round';
+    pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));
+    ctx.stroke();
+  };
+  chart('down','#4f8cff','rgba(79,140,255,.35)');
+  chart('up','#2fbf71','rgba(47,191,113,.28)');
 }
 function traffic(){
   try{
     const w=new WebSocket('ws://127.0.0.1:9090/traffic');
     w.onopen=()=>{wsDelay=2000;};
-    w.onmessage=e=>{const d=JSON.parse(e.data);$('#up').innerHTML=fmt(d.up);$('#dn').innerHTML=fmt(d.down);
+    w.onmessage=e=>{const d=JSON.parse(e.data);const up=d.up||0,dn=d.down||d.dn||0;d.up=up;d.down=dn;
+      $('#up').innerHTML=fmt(up);$('#dn').innerHTML=fmt(dn);
+      const a=$('#lgUp'),b=$('#lgDn');if(a)a.textContent=fmt(up).replace(/<[^>]+>/g,'');if(b)b.textContent=fmt(dn).replace(/<[^>]+>/g,'');
       hist.push(d);if(hist.length>60)hist.shift();drawChart();};
     w.onclose=()=>{setTimeout(traffic,wsDelay);wsDelay=Math.min(wsDelay*2,15000);};
   }catch(e){}
@@ -465,6 +498,23 @@ async function loadProfiles(){
       const rr=await runCoreAction('切换配置，内核重启中…','profile-apply',{name:p.name});
       toast(rr.ok?'已切换到 '+p.name:'切换失败：'+(rr.msg||''),3000);await loadProfiles();
     }));
+    ops.appendChild(btn('重命名',()=>{
+      const oldName=p.name;
+      n.innerHTML='';
+      const inp=document.createElement('input');inp.type='text';inp.value=oldName;
+      inp.style.maxWidth='200px';inp.style.padding='4px 8px';inp.style.fontSize='12.5px';
+      const ok=btn('确定',async()=>{
+        const nv=(inp.value||'').trim();
+        if(!nv){toast('名称不能为空');return;}
+        if(/[\\/]/.test(nv)){toast('名称不能包含斜杠');return;}
+        if(nv===oldName){await loadProfiles();return;}
+        const rr=await bridge('profile-rename',{from:oldName,to:nv});
+        toast(rr.ok?('已重命名为 '+nv):('重命名失败：'+((rr&&rr.msg)||'')),3000);
+        await loadProfiles();
+      });
+      const cancel=btn('取消',()=>loadProfiles());
+      n.append(inp,ok,cancel);
+    }));
     ops.appendChild(btn('更新',async()=>{
       const rr=await runCoreAction('更新配置…','profile-update',{name:p.name});
       toast(rr.ok?'已更新 '+p.name:'更新失败：'+(rr.msg||''),3000);await loadProfiles();
@@ -477,6 +527,17 @@ async function loadProfiles(){
     row.append(n,ops);box.appendChild(row);
   });
 }
+$('#bPaste')&&($('#bPaste').onclick=async()=>{
+  const r=await bridge('clipboard');
+  if(r&&r.ok&&r.text){
+    const u=String(r.text).trim();
+    $('#subUrl').value=u;
+    if(!$('#subName').value){
+      try{const h=new URL(u).hostname;$('#subName').value=h.replace(/^www\./,'');}catch(e){}
+    }
+    toast('已从剪贴板填入链接');
+  } else toast((r&&r.msg)||'剪贴板读取失败');
+});
 $('#bImport').onclick=async()=>{
   const u=$('#subUrl').value.trim(); if(!u)return;
   const nm=$('#subName').value.trim();

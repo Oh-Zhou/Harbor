@@ -5,4 +5,8 @@ export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 export GDK_BACKEND=x11
+# WebKit 的输入法（ibus）preedit 在 FreeBSD 上渲染不出来，表现为"输入框打不了字"。
+# 面板里都是 URL/端口/名称这类文本，强制用简单输入法，保证键盘输入直接生效。
+export GTK_IM_MODULE=gtk-im-context-simple
+export XMODIFIERS=@im=none
 exec /usr/local/bin/python3 /usr/local/lib/harbor/app.py
