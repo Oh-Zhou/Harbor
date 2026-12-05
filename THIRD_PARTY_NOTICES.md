@@ -24,12 +24,18 @@ Harbor 自身代码（面板、脚本、图标、文档）使用 **MIT** 许可�
 - 我们只是把这个二进制当作**独立可执行文件**调用，未修改其源码逻辑、未与
   Harbor 代码静态链接，属于聚合分发；Harbor 的 MIT 不适用于该二进制。
 
-## 2. mihomo / Clash.Meta（运行时依赖，不随包分发）
+## 2. mihomo / Clash.Meta（自 1.1.0 起随包分发）
 
 - 上游：https://github.com/MetaCubeX/mihomo
+- 版本：**v1.19.31**（FreeBSD ports 的 `net/mihomo` 二进制）
 - 许可证：**GPL-3.0**，见 [LICENSES/mihomo-LICENSE.txt](LICENSES/mihomo-LICENSE.txt)
-- Harbor 不打包、不修改 mihomo，只通过其 HTTP/SOCKS 端口和 REST API 管理配置；
-  用户需自行 `pkg install mihomo`。安装包里的 `clashctl` 只是调用 `service mihomo`。
+- 包内位置：`/usr/local/libexec/harbor/mihomo`
+  （由 `harbor-core` rc 服务启动；若系统已装 mihomo 合并由 `service mihomo`
+   管理，`harbor-core` 会自动让路，不冲突）
+- **对应源码**：`https://github.com/MetaCubeX/mihomo/tree/v1.19.31`
+  （FreeBSD 构建参数见 `https://github.com/freebsd/freebsd-ports/tree/main/net/mihomo`）
+  无法自行获取时，可在本仓库开 Issue 索取打好的源码 tarball，有效期自发布起 3 年。
+- 未修改其源码，仅作为独立可执行文件调用（改名/端口配置由 Harbor 的配置文件完成）。
 
 ## 3. btop 汉化补丁（可选，未包含在本仓库的发布物中）
 

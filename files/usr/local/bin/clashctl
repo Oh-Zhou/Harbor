@@ -10,6 +10,26 @@ else
 fi
 PROF=/usr/local/etc/mihomo/profiles
 
+# 内核服务选择：优先 Harbor 内置内核（harbor-core），其次系统 mihomo
+core_service() {
+  if service harbor-core status >/dev/null 2>&1; then echo harbor-core
+  elif service mihomo status >/dev/null 2>&1; then echo mihomo
+  fi
+}
+core_restart() {
+  svc=$(core_service)
+  if [ -n "$svc" ]; then service "$svc" restart
+  else service harbor-core start 2>/dev/null || service mihomo start 2>/dev/null; fi
+}
+core_start() {
+  svc=$(core_service)
+  if [ -z "$svc" ]; then service harbor-core start 2>/dev/null || service mihomo start 2>/dev/null; fi
+}
+core_stop() {
+  service harbor-core stop 2>/dev/null
+  service mihomo stop 2>/dev/null
+}
+
 fix_cors() {
   [ -f "$MIHOMO_CFG" ] || return 0
   grep -q "^external-controller-cors:" "$MIHOMO_CFG" && return 0
@@ -19,12 +39,12 @@ fix_cors() {
 case "$1" in
   restart)
     fix_cors
-    service mihomo restart 2>/dev/null || service sing-box restart 2>/dev/null ;;
+    core_restart ;;
   start)
     fix_cors
-    service mihomo start 2>/dev/null || service sing-box start 2>/dev/null ;;
+    core_start ;;
   stop)
-    service mihomo stop 2>/dev/null; service sing-box stop 2>/dev/null ;;
+    core_stop ;;
   fix-cors) fix_cors ;;
   tun-start)
     TUN_CFG=/usr/local/etc/harbor/tun.json
@@ -42,15 +62,15 @@ case "$1" in
     ifconfig tun9 destroy >/dev/null 2>&1
     route delete -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
     route delete -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
-    # 首次使用（rc 未打补丁）时先让 mihomo 改用 FIB1 启动，否则 TUN 会回环
-    if ! grep -q "setfib -F 1" /usr/local/etc/rc.d/mihomo 2>/dev/null; then
+    # 系统 mihomo 的 rc 未打补丁时先打补丁并重启（内置 harbor-core 本来就在 FIB1）
+    if [ -f /usr/local/etc/rc.d/mihomo ] && ! grep -q "setfib -F 1" /usr/local/etc/rc.d/mihomo 2>/dev/null; then
       /usr/local/bin/harbor-fib-setup >/dev/null 2>&1
       service mihomo restart >/dev/null 2>&1
       sleep 2
     fi
     /usr/local/bin/fib1-setup || { echo "FIB1 准备失败" >&2; exit 1; }
     # mihomo 必须在 FIB1 里跑，否则它的出站流量会被 TUN 再抓一次形成回环
-    if ! pgrep -f "mihomo -d" >/dev/null; then service mihomo start >/dev/null 2>&1; sleep 2; fi
+    if ! pgrep -f "mihomo" >/dev/null; then core_start >/dev/null 2>&1; sleep 2; fi
     MIXED=$(python3 -c 'import re; s=open("/usr/local/etc/mihomo/config.yaml",errors="replace").read(); m=re.search(r"^mixed-port:\s*(\d+)",s,re.M); print(m.group(1) if m else 7890)')
     python3 - "$TUN_CFG" "$MIXED" <<'PY'
 import json,sys

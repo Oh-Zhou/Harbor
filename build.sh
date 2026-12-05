@@ -16,6 +16,15 @@ if [ ! -x "$SB" ]; then
 fi
 mkdir -p "$ROOT/usr/local/libexec/harbor"
 cp "$SB" "$ROOT/usr/local/libexec/harbor/sing-box"
+
+MH=${MIHOMO_BIN:-/usr/local/bin/mihomo}
+if [ -x "$MH" ]; then
+  cp "$MH" "$ROOT/usr/local/libexec/harbor/mihomo"
+  chmod 755 "$ROOT/usr/local/libexec/harbor/mihomo"
+  echo "bundled mihomo: $(basename "$MH")"
+else
+  echo "警告: 没找到 $MH，包内将不含代理内核（需要系统另装 mihomo）" >&2
+fi
 chmod 755 "$ROOT/usr/local/libexec/harbor/sing-box"
 
 # 统一权限：可执行 755，数据 644，sudoers 440（否则普通用户启动面板会 Permission denied）

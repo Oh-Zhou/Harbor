@@ -1,0 +1,82 @@
+#!/bin/sh
+#
+# PROVIDE: harbor_core
+# REQUIRE: NETWORKING harbor_fib
+# BEFORE: LOGIN
+# KEYWORD: shutdown
+#
+# Harbor 内置的 mihomo 内核（包里自带 /usr/local/libexec/harbor/mihomo）。
+# 如果系统另外装了 mihomo 包且 service mihomo 正在运行，则自动让路，不重复启动。
+#
+. /etc/rc.subr
+
+name="harbor_core"
+rcvar="harbor_core_enable"
+
+HARBOR_BIN="/usr/local/libexec/harbor/mihomo"
+CFG="/usr/local/etc/mihomo/config.yaml"
+DATADIR="/var/db/mihomo"
+LOGFILE="/var/log/harbor-core.log"
+
+pidfile="/var/run/harbor-core.pid"
+start_cmd="harbor_core_start"
+stop_cmd="harbor_core_stop"
+status_cmd="harbor_core_status"
+
+harbor_core_mkconfig() {
+	[ -f "${CFG}" ] && return 0
+	mkdir -p "$(dirname "${CFG}")" "${DATADIR}"
+	cat > "${CFG}" <<'YAML'
+mixed-port: 7890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+external-controller: 127.0.0.1:9090
+external-ui: ui
+external-ui-name: metacubexd
+secret: ""
+unified-delay: true
+tcp-concurrent: true
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  nameserver: [223.5.5.5, 119.29.29.29]
+external-controller-cors:
+  allow-origins: ["*"]
+  allow-private-network: true
+proxies: []
+proxy-groups: []
+rules:
+  - MATCH,DIRECT
+YAML
+	echo "harbor-core: 已生成默认配置 ${CFG}（还没有节点，请在面板里导入订阅）"
+}
+
+harbor_core_status() {
+	[ -f "${pidfile}" ] && kill -0 "$(cat "${pidfile}")" 2>/dev/null
+}
+
+harbor_core_start() {
+	# 系统自带的 mihomo 服务在跑就让路，避免端口冲突
+	if [ -x /usr/local/bin/mihomo ] && service mihomo status >/dev/null 2>&1; then
+		echo "harbor-core: 检测到系统 mihomo 服务在运行，跳过内置内核"
+		return 0
+	fi
+	# TUN 需要内核在 FIB1（否则自己的流量会被 TUN 抓走形成回环）
+	/usr/local/bin/fib1-setup >/dev/null 2>&1 || true
+	harbor_core_mkconfig
+	/usr/sbin/daemon -p "${pidfile}" -o "${LOGFILE}" /usr/sbin/setfib -F 1 "${HARBOR_BIN}" -d "${DATADIR}" -f "${CFG}"
+}
+
+harbor_core_stop() {
+	[ -f "${pidfile}" ] && kill "$(cat "${pidfile}")" 2>/dev/null
+	rm -f "${pidfile}"
+}
+
+load_rc_config $name
+: ${harbor_core_enable:=NO}
+run_rc_command "$1"
