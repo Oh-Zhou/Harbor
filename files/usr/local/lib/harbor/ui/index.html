@@ -395,15 +395,21 @@ $('#bDelay')&&($('#bDelay').onclick=async()=>{
   toast(ok?('测速完成（'+ok+'/'+gs.length+' 组）'):'测速全部失败',3000);
 });
 
+function setTunUI(on){
+  $('#swTun')&&$('#swTun').classList.toggle('on',!!on);
+  $('#tunState')&&($('#tunState').textContent=on?'已开启':'已关闭');
+}
+async function syncTun(){
+  try{const t=await bridge('tun-state');setTunUI(!!(t&&t.on));}catch(e){}
+}
+
 async function loadSys(){
   const s=await bridge('state');
   syncSysUI(s.sysproxy);
   lanOn=!!s.allow_lan;
   window.__rss=s.rss||0;
   const t=await bridge('tun-state');
-  const tunOn=!!(t&&t.on);
-  $('#swTun')&&$('#swTun').classList.toggle('on',tunOn);
-  $('#tunState')&&($('#tunState').textContent=tunOn?'已开启':'已关闭');
+  setTunUI(!!(t&&t.on));
   $('#lanIp').textContent=s.lan?('本机 IP '+s.lan):'未获取到 IP';
   $('#swLan').classList.toggle('on',lanOn);
   if($('#inPort')&&!$('#inPort').dataset.dirty)$('#inPort').value=s.port||7890;
@@ -428,10 +434,8 @@ $('#swTun')&&($('#swTun').onclick=async()=>{
   const on=!$('#swTun').classList.contains('on');
   toast((on?'开启':'关闭')+' TUN 透明代理…',4000);
   const r=await bridge('tun',{on});
-  const cur=!!(r&&r.on);
-  $('#swTun').classList.toggle('on',cur);
-  $('#tunState').textContent=cur?'已开启':'已关闭';
-  toast(r&&r.ok?(on?'TUN 网卡已建（FreeBSD 下还需手工路由才会生效）':'TUN 已关闭'):('操作失败：'+((r&&r.msg)||'')),4000);
+  await syncTun();
+  toast(r&&r.ok?(on?'TUN 透明代理已开启':'TUN 透明代理已关闭'):('操作失败：'+((r&&r.msg)||'')),4000);
 });
 $('#bQuit')&&($('#bQuit').onclick=async()=>{await bridge('quit');});
 $('#inPort').oninput=()=>{$('#inPort').dataset.dirty='1'};
@@ -491,7 +495,9 @@ $('#bRestart').onclick=async()=>{
 };
 $('#bRestart2').onclick=$('#bRestart').onclick;
 
-(async()=>{await loadCfg();await loadMeta();await loadSys();traffic();
+setInterval(syncTun,5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncTun();});
+(async()=>{await loadCfg();await loadMeta();await loadSys();await syncTun();traffic();
   setInterval(loadCfg,5000);setInterval(loadMeta,4000);})();
 </script>
 </body>

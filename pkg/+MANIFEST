@@ -1,5 +1,5 @@
 name: harbor
-version: 1.0.2
+version: 1.0.3
 origin: net/harbor
 comment: Clash/Mihomo desktop panel for FreeBSD, includes sing-box TUN build
 maintainer: Pikabom
