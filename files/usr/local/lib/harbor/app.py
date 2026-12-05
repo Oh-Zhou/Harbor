@@ -39,6 +39,26 @@ TUN_TEMPLATE = """{
 }""" % TUN_IF
 
 
+QUIT = {"fn": None}
+
+
+def request_quit(source="unknown"):
+    """退出应用：先把日志刷掉，然后强制退出（托盘/面板共用，保证 100% 退得掉）。"""
+    try:
+        print("[app] quit via %s" % source, file=sys.stderr, flush=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    fn = QUIT.get("fn")
+    if fn:
+        try:
+            fn()
+        except Exception:
+            pass
+    threading.Timer(0.1, lambda: os._exit(0)).start()
+
+
 def sh(cmd, timeout=20):
     try:
         r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
@@ -529,8 +549,7 @@ def action(cmd, data):
     if cmd == "tun-state":
         return {"ok": True, "on": tun_running()}
     if cmd == "quit":
-        import threading as _t
-        _t.Timer(0.2, lambda: os._exit(0)).start()
+        request_quit("bridge")
         return {"ok": True}
     if cmd == "profiles":
         return {"ok": True, "profiles": list_profiles()}
@@ -772,7 +791,7 @@ def make_tray(win, view=None, notify_ui=None, reload_ui=None):
         {"id": 10, "label": "重启内核",
          "callback": lambda: run_bg(restart_core)},
         {"id": 11, "label": "刷新界面", "callback": lambda: reload_ui and reload_ui()},
-        {"id": 12, "label": "退出", "callback": lambda: action("quit", {})},
+        {"id": 12, "label": "退出", "callback": lambda: request_quit("tray")},
     ]
 
     # 1) 自带的 SNI 实现
@@ -1010,6 +1029,20 @@ def run_gui():
 
     app = Gtk.Application(application_id="org.harbor.app",
                           flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+    def _quit_impl():
+        try:
+            if state.get("win") is not None:
+                state["win"].hide()
+                state["win"].destroy()
+        except Exception:
+            pass
+        try:
+            app.quit()
+        except Exception:
+            pass
+
+    QUIT["fn"] = _quit_impl
 
     def on_activate(a):
         first = state["first_activate"]
