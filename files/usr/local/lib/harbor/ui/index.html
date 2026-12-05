@@ -88,6 +88,10 @@ input[type=text],input[type=number]{background:var(--card2);border:1px solid var
 input[type=text]{width:auto;flex:1}
 input:focus{border-color:var(--acc)}
 .mut{color:var(--mut);font-size:12.5px;line-height:1.8}
+.ce{background:var(--card2);border:1px solid var(--line);border-radius:9px;color:var(--text);
+ padding:8px 12px;outline:none;min-height:36px;display:flex;align-items:center;white-space:pre-wrap;word-break:break-all}
+.ce:empty:before{content:attr(data-ph);color:#6b7386}
+.ce:focus{border-color:var(--acc)}
 .hide{display:none!important}
 .empty{color:var(--mut);font-size:13px;padding:6px 0}
 .sw{width:42px;height:23px;border-radius:99px;background:#333a47;position:relative;cursor:pointer;transition:.15s;flex:0 0 auto}
@@ -159,8 +163,8 @@ input:focus{border-color:var(--acc)}
       <div class="panel"><h2>新增订阅</h2>
         <p class="mut">粘贴 Clash / Mihomo 订阅链接；名称可留空，会按域名自动起名。</p>
         <div class="field">
-          <input type="text" id="subName" placeholder="名称（可选）" style="max-width:180px;flex:0 0 auto">
-          <input type="text" id="subUrl" placeholder="https://example.com/subscribe?token=...">
+          <div class="ce" id="subName" contenteditable="true" data-ph="名称（可选）" style="max-width:180px;flex:0 0 auto;min-width:120px"></div>
+          <div class="ce" id="subUrl" contenteditable="true" data-ph="https://example.com/subscribe?token=..." style="flex:1;overflow:hidden"></div>
           <button class="btn" id="bPaste" title="从系统剪贴板粘贴订阅链接">粘贴</button>
           <button class="btn pri" id="bImport">导入</button></div>
         <p class="mut" id="importMsg"></p>
@@ -170,7 +174,7 @@ input:focus{border-color:var(--acc)}
     <section id="p-cfg" class="hide">
       <div class="panel"><h2>代理端口</h2>
         <p class="mut">混合代理端口（HTTP + SOCKS5）。修改后会写入配置并重启内核。</p>
-        <div class="field"><input type="number" id="inPort" min="1025" max="65534">
+        <div class="field"><div class="ce" id="inPort" contenteditable="true" inputmode="numeric" data-ph="7890" style="width:140px;flex:0 0 auto"></div>
           <button class="btn pri" id="bPort">保存</button><span class="mut" id="portMsg"></span></div>
       </div>
       <div class="panel"><h2>局域网代理</h2>
@@ -201,9 +205,7 @@ const API='http://127.0.0.1:9090';
 let _rid=0,_pending={},_tt=null,mode='rule',hist=[],sysOn=false,lanOn=false,autoOn=false,wsDelay=2000;
 
 window.__bridgeReply=(id,res)=>{const p=_pending[id];if(p){delete _pending[id];p(res)}};
-document.addEventListener('focusin',e=>{
-  try{const t=e.target;if(t&&t.tagName==='INPUT')bridge('_log',{msg:'FOCUS '+(t.id||'?')});}catch(_){}
-});
+
 window.addEventListener('error',e=>{try{bridge('_log',{msg:(e.message||'')+' @'+(e.filename||'')+':'+(e.lineno||'')})}catch(_){}});
 window.addEventListener('unhandledrejection',e=>{try{bridge('_log',{msg:'reject '+(e.reason&&e.reason.message||e.reason)})}catch(_){}});
 function bridge(cmd,data={}){
@@ -213,13 +215,15 @@ function bridge(cmd,data={}){
     fetch('/sys/'+cmd,{method:'POST',body:JSON.stringify(data)}).then(r=>r.json()).then(resolve).catch(()=>resolve({ok:false}));
   });
 }
-const api=async(p,o={})=>{try{
-  if(o.body&&!o.headers)o.headers={'Content-Type':'application/json'};
-  const r=await fetch(API+p,o);
-  return r.ok?(r.status===204?{}:await r.json()):null;
-}catch(e){
-  if(window.__debugApi)window.__debugApi(p+': '+e);
-  return null}};
+// 所有内核 API 都走 Python 桥（WebKit 自己的 fetch/WebSocket 在这台机器上会卡死）
+const api=async(p,o={})=>{
+  let body=null;
+  if(o.body){try{body=JSON.parse(o.body)}catch(e){body=null}}
+  const r=await bridge('api',{path:p,method:o.method||'GET',body});
+  return (r&&r.ok)?(r.data===undefined?{}:r.data):null;
+};
+const val=el=>el?String(el.textContent||'').trim():'';
+const setVal=(el,v)=>{if(el)el.textContent=v==null?'':String(v)};
 const fmt=n=>n<1024?n+'<small> B/s</small>':n<1048576?(n/1024).toFixed(1)+'<small> KB/s</small>':(n/1048576).toFixed(2)+'<small> MB/s</small>';
 const fmtM=b=>!b?'-':(b/1048576>1024?((b/1048576/1024).toFixed(1)+' GB'):(b/1048576).toFixed(0)+' MB');
 
@@ -272,7 +276,7 @@ async function loadCfg(){
   mode=c.mode||'rule';
   $$('#seg b').forEach(b=>b.classList.toggle('on',b.dataset.m===mode));
   const mp=c['mixed-port']||c.port||7890;
-  if($('#inPort')&&!$('#inPort').dataset.dirty)$('#inPort').value=mp;
+  if($('#inPort')&&!$('#inPort').dataset.dirty)setVal($('#inPort'),mp);
   $('#footCfg').textContent='端口 '+mp;
   return true;
 }
@@ -282,11 +286,11 @@ $$('#seg b').forEach(b=>b.onclick=async()=>{
 });
 
 async function loadMeta(){
-  // 注意：mihomo 的 /memory 在 WebKit 下会挂起（响应不结束），改用 /connections 里的 memory
-  const c=await api('/connections');
-  const mem=(c&&c.memory)||window.__rss||0;
+  const d=await bridge('traffic');
+  if(!d||!d.ok)return;
+  const mem=d.mem||window.__rss||0;
   $('#mem').textContent=mem?fmtM(mem):'-';
-  $('#conn').textContent=(c&&c.connections)?c.connections.length:0;
+  $('#conn').textContent=d.conns||0;
 }
 function drawChart(){
   const c=$('#cv'); if(!c)return;
@@ -320,17 +324,19 @@ function drawChart(){
   chart('up','#2fbf71','rgba(47,191,113,.28)');
 }
 function traffic(){
-  try{
-    const w=new WebSocket('ws://127.0.0.1:9090/traffic');
-    w.onopen=()=>{wsDelay=2000;};
-    w.onmessage=e=>{const d=JSON.parse(e.data);const up=d.up||0,dn=d.down||d.dn||0;d.up=up;d.down=dn;
-      hist.push(d);if(hist.length>60)hist.shift();
-      if(document.hidden)return;
-      $('#up').innerHTML=fmt(up);$('#dn').innerHTML=fmt(dn);
-      const a=$('#lgUp'),b=$('#lgDn');if(a)a.textContent=fmt(up).replace(/<[^>]+>/g,'');if(b)b.textContent=fmt(dn).replace(/<[^>]+>/g,'');
-      drawChart();};
-    w.onclose=()=>{setTimeout(traffic,wsDelay);wsDelay=Math.min(wsDelay*2,15000);};
-  }catch(e){}
+  // 用桥轮询 /connections 的字节差值（Python 侧算好上下行）
+  clearInterval(window.__trafficTimer);
+  window.__trafficTimer=setInterval(async()=>{
+    const d=await bridge('traffic');
+    if(!d||!d.ok)return;
+    const up=d.up||0,dn=d.down||0;
+    hist.push({up,down:dn});if(hist.length>60)hist.shift();
+    if(document.hidden)return;
+    $('#up').innerHTML=fmt(up);$('#dn').innerHTML=fmt(dn);
+    const a=$('#lgUp'),b=$('#lgDn');if(a)a.textContent=fmt(up).replace(/<[^>]+>/g,'');if(b)b.textContent=fmt(dn).replace(/<[^>]+>/g,'');
+    if(d.mem)window.__rss=d.mem;
+    drawChart();
+  },1000);
 }
 const delayCache={};            // 节点名 -> 毫秒（0 表示超时/失败）
 const _memStore={};
@@ -460,7 +466,7 @@ async function loadSys(){
   setTunUI(!!(t&&t.on));
   $('#lanIp').textContent=s.lan?('本机 IP '+s.lan):'未获取到 IP';
   $('#swLan').classList.toggle('on',lanOn);
-  if($('#inPort')&&!$('#inPort').dataset.dirty)$('#inPort').value=s.port||7890;
+  if($('#inPort')&&!$('#inPort').dataset.dirty)setVal($('#inPort'),s.port||7890);
   $('#cfgPath').textContent=s.config||'-';
 }
 $$('.swSys').forEach(e=>e.onclick=async()=>{
@@ -493,7 +499,7 @@ $('#swTun')&&($('#swTun').onclick=async()=>{
 $('#bQuit')&&($('#bQuit').onclick=async()=>{await bridge('quit');});
 $('#inPort').oninput=()=>{$('#inPort').dataset.dirty='1'};
 $('#bPort').onclick=async()=>{
-  const p=parseInt($('#inPort').value,10);
+  const p=parseInt(val($('#inPort')),10);
   if(!(p>1024&&p<65535)){$('#portMsg').textContent='端口无效（1025-65534）';return}
   $('#portMsg').textContent='写入配置并重启内核…';
   const r=await runCoreAction('内核重启中…','set-port',{port:p});
@@ -543,10 +549,11 @@ async function loadProfiles(){
     ops.appendChild(btn('重命名',()=>{
       const oldName=p.name;
       n.innerHTML='';
-      const inp=document.createElement('input');inp.type='text';inp.value=oldName;
-      inp.style.maxWidth='200px';inp.style.padding='4px 8px';inp.style.fontSize='12.5px';
+      const inp=document.createElement('div');inp.className='ce';inp.contentEditable='true';
+      inp.textContent=oldName;
+      inp.style.maxWidth='200px';inp.style.padding='4px 8px';inp.style.fontSize='12.5px';inp.style.minHeight='auto';
       const ok=btn('确定',async()=>{
-        const nv=(inp.value||'').trim();
+        const nv=val(inp);
         if(!nv){toast('名称不能为空');return;}
         if(/[\\/|]/.test(nv)||/\s/.test(nv)||nv.startsWith('.')||nv.startsWith('-')||nv.includes('..')){
           toast('名称不能含空格、斜杠、竖线(|)或前导点/横杠');return;
@@ -589,23 +596,23 @@ $('#bPaste')&&($('#bPaste').onclick=async()=>{
   const r=await bridge('clipboard');
   if(r&&r.ok&&r.text){
     const u=String(r.text).trim();
-    $('#subUrl').value=u;
-    if(!$('#subName').value){
-      try{const h=new URL(u).hostname;$('#subName').value=h.replace(/^www\./,'');}catch(e){}
+    setVal($('#subUrl'),u);
+    if(!val($('#subName'))){
+      try{const h=new URL(u).hostname;setVal($('#subName'),h.replace(/^www\./,''));}catch(e){}
     }
     toast('已从剪贴板填入链接');
   } else toast((r&&r.msg)||'剪贴板读取失败');
 });
 $('#bImport').onclick=async()=>{
-  const u=$('#subUrl').value.trim(); if(!u)return;
-  const nm=$('#subName').value.trim();
+  const u=val($('#subUrl')); if(!u)return;
+  const nm=val($('#subName'));
   $('#importMsg').textContent='正在下载…';
   toast('正在下载订阅并应用…',8000);
   setStatus('busy','处理订阅中…');
   const r=await bridge('profile-add',{url:u,name:nm});
   const back=await waitCore(60); setStatus(back?'ok':'off',back?'内核在线':'内核离线');
   $('#importMsg').textContent=r.ok?('已导入「'+r.name+'」并切换'):('失败：'+(r.msg||''));
-  if(r.ok){toast('已导入「'+r.name+'」');$('#subUrl').value='';$('#subName').value='';await loadProfiles();}
+  if(r.ok){toast('已导入「'+r.name+'」');setVal($('#subUrl'),'');setVal($('#subName'),'');await loadProfiles();}
 };
 ['#subUrl','#subName'].forEach(sel=>{
   const el=$(sel);

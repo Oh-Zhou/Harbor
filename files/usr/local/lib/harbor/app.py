@@ -510,6 +510,70 @@ def group_delay(group, url="https://www.gstatic.com/generate_204", timeout=5000)
         return json.loads(r.read())
 
 
+TRAFFIC = {"up": 0, "down": 0, "t": 0}
+
+
+def api_request(method, path, body=None):
+    if not path.startswith("/"):
+        return {"ok": False, "msg": "路径必须以 / 开头"}
+    url = API + path
+    data = None
+    headers = {}
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urlrequest.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urlrequest.urlopen(req, timeout=10) as r:
+            raw = r.read() or b"{}"
+            try:
+                val = json.loads(raw)
+            except Exception:
+                val = raw.decode("utf-8", "replace")
+            return {"ok": True, "data": val}
+    except urlrequest.HTTPError as e:
+        return {"ok": False, "code": e.code, "msg": "HTTP %d" % e.code}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)[:200]}
+
+
+def traffic_tick():
+    """用 /connections 的累计字节差值算实时上下行（避开 WebKit 的 WebSocket/HTTP 卡死）。"""
+    r = api_request("GET", "/connections")
+    if not r.get("ok"):
+        return {"ok": False, "msg": r.get("msg")}
+    d = r.get("data") or {}
+    tot_up = tot_down = 0
+    for c in d.get("connections") or []:
+        up = down = 0
+        for key in ("upload", "download"):
+            v = c.get(key)
+            if isinstance(v, (int, float)):
+                if key == "upload":
+                    up = v
+                else:
+                    down = v
+        # mihomo 的结构是 {"up": n, "down": n} 或直接数字，两种都兜住
+        for blk in (c.get("download"), c.get("upload")):
+            if isinstance(blk, dict):
+                if blk is c.get("upload"):
+                    up = blk.get("total", blk.get("up", 0)) or 0
+                else:
+                    down = blk.get("total", blk.get("down", 0)) or 0
+        tot_up += up
+        tot_down += down
+    now = time.time()
+    up_s = down_s = 0
+    if TRAFFIC["t"] > 0 and now > TRAFFIC["t"]:
+        dt = max(0.2, now - TRAFFIC["t"])
+        up_s = max(0, int((tot_up - TRAFFIC["up"]) / dt))
+        down_s = max(0, int((tot_down - TRAFFIC["down"]) / dt))
+    TRAFFIC.update({"up": tot_up, "down": tot_down, "t": now})
+    return {"ok": True, "up": up_s, "down": down_s,
+            "mem": d.get("memory") or 0,
+            "conns": len(d.get("connections") or [])}
+
+
 def action(cmd, data):
     data = data or {}
     if cmd == "state":
@@ -534,6 +598,14 @@ def action(cmd, data):
             return {"ok": True, "autostart": autostart_state()}
         except Exception as e:
             return {"ok": False, "msg": str(e)[:200]}
+    if cmd == "api":
+        method = str(data.get("method") or "GET").upper()
+        if method not in ("GET", "PUT", "PATCH", "DELETE", "POST"):
+            return {"ok": False, "msg": "不支持的方法"}
+        return api_request(method, str(data.get("path") or ""), data.get("body"))
+    if cmd == "traffic":
+        return traffic_tick()
+
     if cmd == "delay":
         try:
             return {"ok": True, "delays": group_delay(str(data.get("group", "")))}
@@ -801,8 +873,10 @@ def make_tray(win, view=None, notify_ui=None, reload_ui=None):
         {"id": 9, "type": "separator"},
         {"id": 10, "label": "重启内核",
          "callback": lambda: run_bg(restart_core)},
-        {"id": 11, "label": "刷新界面", "callback": lambda: reload_ui and reload_ui()},
-        {"id": 12, "label": "退出", "callback": lambda: request_quit("tray")},
+        # 注意：id 必须保持稳定。Xfce 面板会缓存菜单布局，若 id 变了，
+        # 旧布局里"退出"按钮点下去会落到新 id 的"刷新界面"上（表现为点了没用）。
+        {"id": 11, "label": "退出", "callback": lambda: request_quit("tray")},
+        {"id": 12, "label": "刷新界面", "callback": lambda: reload_ui and reload_ui()},
     ]
 
     # 1) 自带的 SNI 实现
@@ -1065,6 +1139,11 @@ def run_gui():
                 return
         state["win"].show()
         state["win"].present()
+        try:
+            if not state["win"].get_size()[0] or state["win"].get_size()[0] < 900:
+                state["win"].resize(1080, 740)
+        except Exception:
+            pass
         if state["view"] is not None:
             try:
                 state["view"].grab_focus()
@@ -1076,8 +1155,78 @@ def run_gui():
     app.run(sys.argv[:1])
 
 
+def run_native_gui():
+    """原生 GTK 界面（默认）。不再依赖 WebKit 的渲染/网络。"""
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gio
+    sys.path.insert(0, HERE)
+    import ui_gtk
+
+    minimized = "--minimized" in sys.argv
+    state = {"win": None, "ui": None, "tray": None, "first": True}
+
+    app = Gtk.Application(application_id="org.harbor.app",
+                          flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+    def _quit_impl():
+        try:
+            app.quit()
+        except Exception:
+            pass
+
+    QUIT["fn"] = _quit_impl
+
+    def build(a, show=True):
+        win = Gtk.Window(application=a, title="Harbor")
+        win.set_default_size(1080, 740)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        try:
+            win.set_icon_name("harbor")
+        except Exception:
+            pass
+        for ic in ("/usr/local/share/icons/hicolor/scalable/apps/harbor.svg",):
+            try:
+                win.set_icon_from_file(ic)
+                break
+            except Exception:
+                continue
+        ui = ui_gtk.NativeUI(win, action, request_quit)
+        state["ui"] = ui
+        state["tray"] = make_tray(
+            win, view=None,
+            notify_ui=lambda: GLib.idle_add(ui.reload_all),
+            reload_ui=lambda: GLib.idle_add(ui.reload_all),
+        )
+        QUIT["tray"] = state["tray"]
+        win.connect("delete-event", lambda w, e: (w.hide(), True)[1])
+        if show:
+            win.show_all()
+        return win
+
+    def on_activate(a):
+        first = state["first"]
+        state["first"] = False
+        if state["win"] is None:
+            state["win"] = build(a, show=not (first and minimized))
+            if first and minimized:
+                return
+        state["win"].show()
+        state["win"].present()
+        try:
+            if not state["win"].get_size()[0] or state["win"].get_size()[0] < 900:
+                state["win"].resize(1080, 740)
+        except Exception:
+            pass
+
+    app.connect("activate", on_activate)
+    app.run(sys.argv[:1])
+
+
 if __name__ == "__main__":
     if "--server-only" in sys.argv:
         make_server()
-    else:
+    elif "--webkit" in sys.argv:
         run_gui()
+    else:
+        run_native_gui()

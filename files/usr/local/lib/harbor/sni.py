@@ -262,6 +262,7 @@ class Tray:
             return
         if method == "Event":
             iid, event_id, _data, _ts = params.unpack()
+            print("[tray] Event id=%s event=%s" % (iid, event_id), file=__import__("sys").stderr, flush=True)
             if event_id == "clicked":
                 for it in self.items:
                     if it["id"] == iid and it.get("callback"):

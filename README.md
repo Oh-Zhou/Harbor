@@ -27,7 +27,7 @@ GTK3 + WebKit2，**不额外占用本地端口**（界面通过 WebKit JS 消息
 
 ```sh
 pkg install -y python312 py312-gobject3 webkit2-gtk_41 xclip sudo
-pkg add -f harbor-1.1.2.pkg
+pkg add -f harbor-1.1.3.pkg
 
 # 启动内置内核服务（若系统已有 service mihomo 在跑会自动让路）：
 service harbor-fib start
@@ -64,7 +64,7 @@ sing-box version   # Tags: with_clash_api,with_gvisor,with_quic,with_utls
 ## 打包
 
 ```sh
-./build.sh          # 产物在 dist/harbor-1.1.2.pkg
+./build.sh          # 产物在 dist/harbor-1.1.3.pkg
 ```
 
 `build.sh` 会把 `/usr/local/bin/sing-box` 与 `/usr/local/bin/mihomo` 打进包里的 `/usr/local/libexec/harbor/`，面板优先管理内置版本，同时兼容系统已有的服务。
