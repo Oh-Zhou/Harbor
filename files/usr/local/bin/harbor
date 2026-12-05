@@ -2,7 +2,8 @@
 # FreeBSD + NVIDIA 下 WebKit 的 DMA-BUF 渲染器不可用，会导致窗口透明/空白，
 # 这里强制走软件渲染并禁用沙箱（WebKitGTK 在 FreeBSD 上的已知问题）。
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
-export WEBKIT_DISABLE_COMPOSITING_MODE=1
+# 不要再禁用 WebKit 合成模式：FreeBSD 上禁用后窗口 hide→show 会保留残留画面、
+# 甚至整个 WebView 不重绘（表现为输入框里打字看不见、界面像卡住）。
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 export GDK_BACKEND=x11
 exec /usr/local/bin/python3 /usr/local/lib/harbor/app.py "$@"

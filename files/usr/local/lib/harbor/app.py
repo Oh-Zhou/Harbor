@@ -701,7 +701,7 @@ def make_server():
     srv.serve_forever()
 
 
-def make_tray(win, view=None, notify_ui=None):
+def make_tray(win, view=None, notify_ui=None, reload_ui=None):
     """面板托盘：优先 SNI（Xfce 4.20 只认这个），退回 AppIndicator / XEmbed。"""
     from gi.repository import Gtk, GLib
 
@@ -771,7 +771,8 @@ def make_tray(win, view=None, notify_ui=None):
         {"id": 9, "type": "separator"},
         {"id": 10, "label": "重启内核",
          "callback": lambda: run_bg(restart_core)},
-        {"id": 11, "label": "退出", "callback": lambda: action("quit", {})},
+        {"id": 11, "label": "刷新界面", "callback": lambda: reload_ui and reload_ui()},
+        {"id": 12, "label": "退出", "callback": lambda: action("quit", {})},
     ]
 
     # 1) 自带的 SNI 实现
@@ -959,9 +960,40 @@ def run_gui():
         except Exception:
             pass
 
+        def reload_ui():
+            """整页重载：强制 WebKit 重新绘制（hide→show 后画面残留时兜底）。"""
+            def _do():
+                try:
+                    view.load_html(html, "file:///")
+                except Exception:
+                    pass
+                return False
+            GLib.idle_add(_do)
+
+        def _force_repaint(*_a):
+            # FreeBSD/WebKit(无合成模式) 在窗口 hide→show 后经常不重绘，
+            # 表现为窗口里是关掉前屏幕的残留画面。这里多次强制 queue_draw。
+            def _paint():
+                try:
+                    view.queue_draw()
+                    gw = view.get_window()
+                    if gw is not None:
+                        gw.invalidate_rect(None, True)
+                except Exception:
+                    pass
+                return False
+            _paint()
+            for _ms in (80, 250, 600):
+                GLib.timeout_add(_ms, _paint)
+            return False
+
+        win.connect("show", _force_repaint)
+        win.connect("map", _force_repaint)
+
         state["tray"] = make_tray(
             win, view=view,
             notify_ui=lambda: GLib.idle_add(js_eval, "window.__syncAll && window.__syncAll()"),
+            reload_ui=reload_ui,
         )
         ucm.register_script_message_handler("clash")
         ucm.connect("script-message-received::clash", on_msg)
@@ -991,6 +1023,7 @@ def run_gui():
         if state["view"] is not None:
             try:
                 state["view"].grab_focus()
+                state["view"].queue_draw()
             except Exception:
                 pass
 

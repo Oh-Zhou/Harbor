@@ -201,6 +201,9 @@ const API='http://127.0.0.1:9090';
 let _rid=0,_pending={},_tt=null,mode='rule',hist=[],sysOn=false,lanOn=false,autoOn=false,wsDelay=2000;
 
 window.__bridgeReply=(id,res)=>{const p=_pending[id];if(p){delete _pending[id];p(res)}};
+document.addEventListener('focusin',e=>{
+  try{const t=e.target;if(t&&t.tagName==='INPUT')bridge('_log',{msg:'FOCUS '+(t.id||'?')});}catch(_){}
+});
 window.addEventListener('error',e=>{try{bridge('_log',{msg:(e.message||'')+' @'+(e.filename||'')+':'+(e.lineno||'')})}catch(_){}});
 window.addEventListener('unhandledrejection',e=>{try{bridge('_log',{msg:'reject '+(e.reason&&e.reason.message||e.reason)})}catch(_){}});
 function bridge(cmd,data={}){
