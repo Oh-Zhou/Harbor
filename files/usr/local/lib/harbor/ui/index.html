@@ -500,20 +500,20 @@ async function loadProfiles(){
       if(b>=1048576)return (b/1048576).toFixed(0)+' MB';
       return (b/1024).toFixed(0)+' KB';
     };
-    const box=document.createElement('div');
-    box.style.cssText='font-size:11.5px;color:var(--mut);margin-top:3px';
+    const ubox=document.createElement('div');
+    ubox.style.cssText='font-size:11.5px;color:var(--mut);margin-top:3px';
     if(inf&&inf.total){
       const used=(Number(inf.upload)||0)+(Number(inf.download)||0);
       const left=Math.max(0,(Number(inf.total)||0)-used);
       const pct=Math.min(100,Math.max(0,used/(Number(inf.total)||1)*100));
       let exp='';
       if(inf.expire){try{exp=' · 到期 '+new Date(inf.expire*1000).toLocaleDateString('zh-CN');}catch(e){}}
-      box.innerHTML='已用 '+gb(used)+' / '+gb(inf.total)+' · 剩 '+gb(left)+exp
+      ubox.innerHTML='已用 '+gb(used)+' / '+gb(inf.total)+' · 剩 '+gb(left)+exp
         +' <span style="display:inline-block;width:90px;height:5px;background:#2a3142;border-radius:3px;vertical-align:middle;margin-left:6px"><span style="display:block;height:5px;width:'+pct.toFixed(1)+'%;background:linear-gradient(90deg,#4f8cff,#22d3ee);border-radius:3px"></span></span>';
     } else {
-      box.textContent='用量未知（点「用量」查询）';
+      ubox.textContent='用量未知（点「用量」查询）';
     }
-    n.appendChild(box);
+    n.appendChild(ubox);
     const ops=document.createElement('div');ops.className='v';
     const btn=(label,fn,cls)=>{const x=document.createElement('button');x.className='btn'+(cls?' '+cls:'');x.textContent=label;x.onclick=fn;return x};
     if(!p.active)ops.appendChild(btn('应用',async()=>{
