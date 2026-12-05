@@ -7,7 +7,8 @@ libappindicator 太老、不会注册 SNI，所以这里直接按规范实现最
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gio, GLib  # noqa: E402
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gio, GLib, Gtk, Gdk  # noqa: E402
 
 SNI_XML = """<node>
   <interface name="org.kde.StatusNotifierItem">
@@ -87,6 +88,17 @@ MENU_XML = """<node>
 </node>"""
 
 
+def _root_props():
+    return {"children-display": GLib.Variant("s", "submenu")}
+
+
+def _safe_call(f):
+    try:
+        f()
+    except Exception as e:
+        print("[tray] 菜单动作失败: %s" % e, flush=True)
+
+
 class Tray:
     """items: [{"id":1,"label":"打开","callback":fn},
               {"id":2,"type":"separator"},
@@ -148,7 +160,7 @@ class Tray:
             except Exception:
                 pass
         elif method == "ContextMenu":
-            pass
+            GLib.idle_add(self._popup_gtk_menu)
         invocation.return_value(None)
 
     # ---------------------------------------------------------------- menu
@@ -160,17 +172,27 @@ class Tray:
             "type": GLib.Variant("s", "separator"),
         }
 
+    def _props_by_id(self):
+        out = {0: _root_props()}
+        for it in self.items:
+            out[it["id"]] = self._menu_props() if it.get("type") == "separator" else self._item_props(it)
+        return out
+
     def _item_props(self, it):
+        # 注意：DBusMenu 规范里 type 只有 "standard" 和 "separator" 两种，
+        # check/radio 必须用 toggle-type + toggle-state 表达；写成 type=check
+        # 会被 libdbusmenu 当成未知类型直接丢弃（菜单里就少条目）。
+        t = it.get("type", "standard")
         props = {
             "label": GLib.Variant("s", it.get("label", "")),
             "enabled": GLib.Variant("b", it.get("enabled", True)),
             "visible": GLib.Variant("b", it.get("visible", True)),
-            "type": GLib.Variant("s", it.get("type", "standard")),
+            "type": GLib.Variant("s", "standard"),
         }
-        if it.get("type") == "check":
+        if t == "check":
             props["toggle-type"] = GLib.Variant("s", "checkmark")
             props["toggle-state"] = GLib.Variant("i", 1 if it.get("state") else 0)
-        if it.get("type") == "radio":
+        if t == "radio":
             props["toggle-type"] = GLib.Variant("s", "radio")
             props["toggle-state"] = GLib.Variant("i", 1 if it.get("state") else 0)
         return props
@@ -193,7 +215,7 @@ class Tray:
     def _v_layout(self, parent):
         b = GLib.VariantBuilder.new(GLib.VariantType("(ia{sv}av)"))
         b.add_value(GLib.Variant("i", parent))
-        b.add_value(self._v_props({"children-display": GLib.Variant("s", "submenu")}))
+        b.add_value(self._v_props(_root_props()))
         b.add_value(GLib.Variant("av", [self._v_item(it) for it in self.items]))
         return b.end()
 
@@ -217,10 +239,17 @@ class Tray:
             invocation.return_value(b.end())
             return
         if method == "GetGroupProperties":
-            invocation.return_value(GLib.Variant("(a(ia{sv}))", ([],)))
+            ids, _names = params.unpack()
+            props = self._props_by_id()
+            if not ids:
+                ids = list(props.keys())
+            result = [(i, props[i]) for i in ids if i in props]
+            invocation.return_value(GLib.Variant("(a(ia{sv}))", (result,)))
             return
         if method == "GetProperty":
-            invocation.return_value(GLib.Variant("(v)", (GLib.Variant("s", ""),)))
+            iid, name = params.unpack()
+            props = self._props_by_id().get(iid, {})
+            invocation.return_value(GLib.Variant("(v)", (props.get(name, GLib.Variant("s", "")),)))
             return
         if method == "Event":
             iid, event_id, _data, _ts = params.unpack()
@@ -241,6 +270,38 @@ class Tray:
             invocation.return_value(GLib.Variant("(b)", (False,)))
             return
         invocation.return_value(None)
+
+    # ---------------------------------------------------------------- menu popup
+    def _popup_gtk_menu(self):
+        try:
+            menu = Gtk.Menu()
+            _radio_group = [None]
+            for it in self.items:
+                if it.get("type") == "separator":
+                    menu.append(Gtk.SeparatorMenuItem())
+                    continue
+                if t == "check":
+                    mi = Gtk.CheckMenuItem.new_with_label(it.get("label", ""))
+                    mi.set_active(bool(it.get("state")))
+                elif it.get("type") == "radio":
+                    if _radio_group[0] is None:
+                        mi = Gtk.RadioMenuItem.new_with_label(None, it.get("label", ""))
+                        _radio_group[0] = mi
+                    else:
+                        mi = Gtk.RadioMenuItem.new_with_label_from_widget(_radio_group[0], it.get("label", ""))
+                    mi.set_active(bool(it.get("state")))
+                else:
+                    mi = Gtk.MenuItem.new_with_label(it.get("label", ""))
+                cb = it.get("callback")
+                if cb:
+                    mi.connect("activate", lambda _w, f=cb: _safe_call(f))
+                menu.append(mi)
+            menu.show_all()
+            menu.popup_at_pointer(None)
+            return False
+        except Exception as e:
+            print("[tray] 弹出菜单失败: %s" % e, flush=True)
+            return False
 
     # ---------------------------------------------------------------- state
     def bump(self):

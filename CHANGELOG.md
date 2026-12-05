@@ -1,5 +1,14 @@
 # 更新日志
 
+## 1.1.1
+- 托盘右键菜单修复：DBusMenu 的菜单项 type 只能是 standard/separator，
+  之前把 check/radio 写进 type 导致模式/系统代理/TUN 条目被面板丢弃
+- 补全 DBusMenu 的 `GetGroupProperties` / `GetProperty` 实现
+- 增加 `ContextMenu` 兜底（GTK 菜单）
+- 修复 WebKit 窗口透明/空白：启动脚本加 `WEBKIT_DISABLE_DMABUF_RENDERER=1`
+  （NVIDIA 显卡上 WebKit 的 DMA-BUF 渲染器不可用）
+- WebKit 渲染进程崩溃后自动重载页面
+
 ## 1.1.0
 - **包内自带代理内核**：mihomo v1.19.31 打进包里（`/usr/local/libexec/harbor/mihomo`），
   新增 `harbor-core` rc 服务；安装后不需要另外 `pkg install mihomo` 即可用代理

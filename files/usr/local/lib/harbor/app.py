@@ -677,6 +677,21 @@ def run_gui():
 
             threading.Thread(target=worker, daemon=True).start()
 
+        def _on_webkit_terminated(view, reason):
+            print("[webkit] 渲染进程退出: %s，1 秒后重载" % reason, file=sys.stderr, flush=True)
+            def _reload():
+                try:
+                    view.load_html(html, "file:///")
+                except Exception:
+                    pass
+                return False
+            GLib.timeout_add(1000, _reload)
+
+        try:
+            view.connect("web-process-terminated", _on_webkit_terminated)
+        except Exception:
+            pass
+
         make_tray(win)
         ucm.register_script_message_handler("clash")
         ucm.connect("script-message-received::clash", on_msg)
