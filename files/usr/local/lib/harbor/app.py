@@ -288,15 +288,58 @@ def _validate_http_url(url):
         raise ValueError("订阅链接必须以 http:// 或 https:// 开头")
 
 
+UA_LIST = ("clash-verge/v2.0.0", "ClashX/1.0", "mihomo/1.19.31")
+
+
+def _http_error_text(err):
+    """把服务商返回的错误（常见是 JSON {"error": "..."}）变成人能看懂的一句话。"""
+    try:
+        raw = err.read().decode("utf-8", "replace").strip()
+    except Exception:
+        raw = ""
+    msg = raw[:200]
+    if raw.startswith("{"):
+        try:
+            d = json.loads(raw)
+            for k in ("error", "message", "msg", "detail"):
+                if isinstance(d.get(k), str) and d[k].strip():
+                    msg = d[k].strip()
+                    break
+            if isinstance(d.get("code"), str) and d["code"] and d["code"] not in msg:
+                msg = "%s（%s）" % (msg, d["code"])
+        except Exception:
+            msg = raw[:200]
+    msg = " ".join(msg.split())
+    if err.code in (401, 403) and ("登录" in msg or "登陆" in msg or "鉴权" in msg or "AUTH" in msg.upper()):
+        msg += " —— 请到机场面板重新登录并复制最新的订阅链接（这条链接只允许登录/IP 鉴权过的地址访问）"
+    return msg
+
+
+def _download_once(url, timeout):
+    last = None
+    for ua in UA_LIST:
+        req = urlrequest.Request(url, headers={"User-Agent": ua, "Accept": "*/*"})
+        try:
+            with urlrequest.urlopen(req, timeout=timeout) as r:
+                body = r.read().decode("utf-8", "replace")
+                headers = {str(k).lower(): str(v) for k, v in (r.headers.items() or [])}
+            return body, headers
+        except urlrequest.HTTPError as e:
+            if e.code >= 500:
+                last = RuntimeError("订阅服务器返回 HTTP %d（服务端错误，稍后重试）" % e.code)
+                continue
+            raise RuntimeError("订阅服务器返回 HTTP %d：%s" % (e.code, _http_error_text(e)))
+        except Exception as e:
+            last = e
+            continue
+    raise last if last else RuntimeError("订阅下载失败")
+
+
 def download_subscription(url, timeout=90):
     """下载订阅，同时返回响应头；若开着 TUN 且节点失效导致失败，自动走 FIB1 直连重试一次。"""
     _validate_http_url(url)
-    req = urlrequest.Request(url, headers={"User-Agent": "clash-verge/v2.0.0"})
     try:
-        with urlrequest.urlopen(req, timeout=timeout) as r:
-            body = r.read().decode("utf-8", "replace")
-            headers = {str(k).lower(): str(v) for k, v in (r.headers.items() or [])}
-        return body, headers
+        return _download_once(url, timeout)
     except Exception as first_err:
         if not tun_running() or not os.path.exists("/usr/sbin/setfib"):
             raise
