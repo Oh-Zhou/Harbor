@@ -6,33 +6,32 @@
 
 > 中文名：港湾
 
-FreeBSD 上的 mihomo/clash 图形管理面板，自带打过 FreeBSD TUN 补丁的 sing-box。
+FreeBSD 上的 mihomo/clash 一体化图形代理面板，**包内自带 mihomo 内核与打过 FreeBSD TUN 补丁的 sing-box**。
 
 GTK3 + WebKit2，**不额外占用本地端口**（界面通过 WebKit JS 消息桥直接和后台 Python 通信）。
 
 ## 功能
 
-- 概览：实时上下行、内存、连接数
-- 代理：按组折叠展示节点（默认收起，记住展开状态），节点测速显示 ms，点节点热切换
-- 订阅：多份配置像 Clash Verge 一样管理（应用 / 更新 / 删除）
-- 设置：混合端口自定义（改完自动重启内核）、局域网代理、系统代理
-- **TUN 透明代理**：自带打过 FreeBSD TUN 补丁的 `sing-box 1.14.6`（`with_gvisor` + `with_clash_api`），脚本接管路由，失败自动回滚
-- 托盘：SNI 图标 + 右键菜单（模式 / 系统代理 / TUN / 重启内核）
-- 关窗口收进后台，桌面图标再点即唤出
+- 概览：实时上下行双折线面积图、内存、连接数、系统代理与 TUN 快捷开关
+- 代理：按组折叠展示节点（记住展开状态），节点测速分级着色，点节点热切换
+- 订阅：多配置管理（应用 / 重命名 / 流量用量进度条 / 更新 / 删除）、一键读取剪贴板导入
+- 设置：混合端口自定义（改完自动同步重启内核与 TUN）、局域网代理、系统代理、开机自启（驻留托盘）
+- **TUN 透明代理**：自带打过 FreeBSD TUN 补丁的 `sing-box 1.14.6`，脚本接管路由 + FIB1 防回环，失败自动回滚
+- 托盘：SNI 图标（左键显隐切换，右键实时同步模式 / 系统代理 / TUN / 重启内核）
 
 ## 安装
 
 > 自 1.1.0 起，安装包**自带前后端**：面板 + mihomo 内核 + sing-box TUN，
-> 只需装这一个包，导入订阅即可用代理（不需要另外 `pkg install mihomo`）。
+> 只需装好 GUI 运行时依赖并安装本包，导入订阅即可用代理（不需要另外 `pkg install mihomo`）。
 > 如果系统里已经装了 mihomo 并启用 `mihomo` 服务，Harbor 会自动让路使用它。
 
 ```sh
-pkg install -y mihomo python312 py312-gobject3 webkit2-gtk_41
-pkg add -f harbor-1.1.1.pkg
+pkg install -y python312 py312-gobject3 webkit2-gtk_41 xclip sudo
+pkg add -f harbor-1.1.2.pkg
 
-# 首次装完执行一次（之后开机由 rc 服务自动做）：
+# 启动内置内核服务（若系统已有 service mihomo 在跑会自动让路）：
 service harbor-fib start
-service mihomo restart
+service harbor-core start
 ```
 
 `harbor-fib` 服务会：给内核开第二个路由表（FIB1）、给 mihomo 的 rc 脚本打补丁让它跑在 FIB1 里。
@@ -65,10 +64,10 @@ sing-box version   # Tags: with_clash_api,with_gvisor,with_quic,with_utls
 ## 打包
 
 ```sh
-./build.sh          # 产物在 dist/harbor-1.1.1.pkg
+./build.sh          # 产物在 dist/harbor-1.1.2.pkg
 ```
 
-`build.sh` 会把 `/usr/local/bin/sing-box` 打进包里的 `/usr/local/libexec/harbor/sing-box`，面板 TUN 优先用这个自带版本，不影响系统里 ports 装的 sing-box。
+`build.sh` 会把 `/usr/local/bin/sing-box` 与 `/usr/local/bin/mihomo` 打进包里的 `/usr/local/libexec/harbor/`，面板优先管理内置版本，同时兼容系统已有的服务。
 
 ## 常用命令
 
@@ -82,9 +81,9 @@ clashctl tun-stop
 ## 许可
 
 - **Harbor 自身代码**（面板 / 脚本 / 图标 / 文档）：**MIT**，见 [LICENSE](LICENSE)
-- **包内打包的 sing-box 二进制**：**GPL-3.0-or-later**（含名称附加条款），
-  对应源码与构建参数见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-- **mihomo**（运行时依赖，不打包）：GPL-3.0
+- **包内打包的 sing-box 二进制**：**GPL-3.0-or-later**（含名称附加条款）
+- **包内打包的 mihomo 二进制**：**GPL-3.0**
+  （对应源码与构建参数见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 - **btop**（若使用汉化补丁）：Apache-2.0
 
 许可证全文放在 [`LICENSES/`](LICENSES/) 目录，随包安装在

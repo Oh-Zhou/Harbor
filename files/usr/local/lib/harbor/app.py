@@ -162,6 +162,32 @@ def sysproxy_set(on):
             os.remove(env_file)
 
 
+AUTOSTART_FILE = os.path.expanduser("~/.config/autostart/harbor.desktop")
+
+
+def autostart_state():
+    return os.path.isfile(AUTOSTART_FILE)
+
+
+def autostart_set(on):
+    if on:
+        os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
+        with open(AUTOSTART_FILE, "w") as f:
+            f.write(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Harbor\n"
+                "Comment=Harbor 代理管理（后台驻留托盘）\n"
+                "Exec=/usr/local/bin/harbor --minimized\n"
+                "Icon=harbor\n"
+                "Terminal=false\n"
+                "X-GNOME-Autostart-enabled=true\n"
+            )
+    else:
+        if os.path.exists(AUTOSTART_FILE):
+            os.remove(AUTOSTART_FILE)
+
+
 def restart_core():
     rc, out = sh("sudo -n /usr/local/bin/clashctl restart 2>&1", 90)
     return rc == 0, out.strip()[-300:]
@@ -180,8 +206,28 @@ def clashctl(*args, stdin=None, timeout=90):
 
 def slugify(name):
     import re
-    base = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff_-]+", "-", name or "").strip("-")
+    base = re.sub(r"[^0-9A-Za-z.\u4e00-\u9fff_-]+", "-", name or "").strip("-.")
     return (base or "profile")[:40]
+
+
+def valid_profile_name(name):
+    if not name or len(name) > 64:
+        return False, "名称长度需在 1-64 个字符之间"
+    if name.startswith((".", "-")) or ".." in name:
+        return False, "名称不能以点或横杠开头，也不能包含 .."
+    if any(ch in name for ch in ("/", "\\", "|")) or any(ord(ch) <= 32 or ord(ch) == 127 for ch in name):
+        return False, "名称不能包含空格、斜杠或竖线(|)"
+    return True, ""
+
+
+def unique_slug(base):
+    existing = {p["name"] for p in list_profiles()}
+    if base not in existing:
+        return base
+    idx = 2
+    while f"{base}-{idx}" in existing:
+        idx += 1
+    return f"{base}-{idx}"
 
 
 def list_profiles():
@@ -227,7 +273,7 @@ def compose_config(raw):
         "allow-lan: %s" % ("true" if lan else "false"),
         "mixed-port: %d" % port,
         "external-controller: 127.0.0.1:9090",
-        "external-ui: /var/db/mihomo/ui",
+        "external-ui: ui",
         'secret: ""',
         "external-controller-cors:",
         '  allow-origins: ["*"]',
@@ -236,13 +282,39 @@ def compose_config(raw):
     return "\n".join(out).rstrip() + "\n\n" + "\n".join(block) + "\n"
 
 
+def _validate_http_url(url):
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.netloc:
+        raise ValueError("订阅链接必须以 http:// 或 https:// 开头")
+
+
 def download_subscription(url, timeout=90):
-    """下载订阅，同时返回响应头（订阅商常在 Subscription-Userinfo 里放流量/到期）。"""
+    """下载订阅，同时返回响应头；若开着 TUN 且节点失效导致失败，自动走 FIB1 直连重试一次。"""
+    _validate_http_url(url)
     req = urlrequest.Request(url, headers={"User-Agent": "clash-verge/v2.0.0"})
-    with urlrequest.urlopen(req, timeout=timeout) as r:
-        body = r.read().decode("utf-8", "replace")
-        headers = {str(k).lower(): str(v) for k, v in (r.headers.items() or [])}
-    return body, headers
+    try:
+        with urlrequest.urlopen(req, timeout=timeout) as r:
+            body = r.read().decode("utf-8", "replace")
+            headers = {str(k).lower(): str(v) for k, v in (r.headers.items() or [])}
+        return body, headers
+    except Exception as first_err:
+        if not tun_running() or not os.path.exists("/usr/sbin/setfib"):
+            raise
+        helper = (
+            "import json,sys,urllib.request as u;"
+            "r=u.urlopen(u.Request(sys.argv[1],headers={'User-Agent':'clash-verge/v2.0.0'}),timeout=45);"
+            "print(json.dumps({'b':r.read().decode('utf-8','replace'),"
+            "'h':{str(k).lower():str(v) for k,v in (r.headers.items() or [])}}))"
+        )
+        try:
+            cp = subprocess.run(["/usr/sbin/setfib", "-F", "1", sys.executable, "-c", helper, url],
+                                capture_output=True, text=True, timeout=50)
+            if cp.returncode == 0 and cp.stdout.strip():
+                d = json.loads(cp.stdout)
+                return d["b"], d["h"]
+        except Exception:
+            pass
+        raise first_err
 
 
 def parse_userinfo(headers):
@@ -277,8 +349,20 @@ def load_profile_info(name):
 
 
 def validate_subscription(text):
-    if "proxies:" not in text and "proxy-groups:" not in text:
-        raise ValueError("内容不像 Clash 订阅（没有 proxies/proxy-groups）")
+    if any(k in text for k in ("proxies:", "proxy-groups:", "proxy-providers:")):
+        return
+    try:
+        import base64
+        s = text.strip()
+        pad = s + "=" * ((4 - len(s) % 4) % 4)
+        dec = base64.b64decode(pad[:4096], validate=False).decode("utf-8", "ignore")
+        if any(p in dec for p in ("vmess://", "vless://", "ss://", "trojan://", "hysteria2://", "tuic://")):
+            raise ValueError("该链接返回的是通用 Base64 节点列表，请复制 Clash / Mihomo 专用订阅链接")
+    except ValueError:
+        raise
+    except Exception:
+        pass
+    raise ValueError("内容不像 Clash 订阅（缺少 proxies / proxy-groups）")
 
 
 def activate_raw(raw):
@@ -291,7 +375,7 @@ def activate_raw(raw):
 def profile_add(url, name):
     raw, _hdrs = download_subscription(url)
     validate_subscription(raw)
-    slug = slugify(name or urlparse_host(url))
+    slug = unique_slug(slugify(name or urlparse_host(url)))
     rc, out = clashctl("profile-save", slug, stdin=raw)
     if rc != 0:
         raise RuntimeError(out or "保存配置失败")
@@ -363,12 +447,19 @@ def action(cmd, data):
         return {
             "ok": True,
             "sysproxy": sysproxy_state(),
+            "autostart": autostart_state(),
             "lan": lan_ip(),
             "allow_lan": allow,
             "port": get_mixed_port(),
             "rss": core_rss(),
             "config": config_path() or "",
         }
+    if cmd == "autostart":
+        try:
+            autostart_set(bool(data.get("on")))
+            return {"ok": True, "autostart": autostart_state()}
+        except Exception as e:
+            return {"ok": False, "msg": str(e)[:200]}
     if cmd == "delay":
         try:
             return {"ok": True, "delays": group_delay(str(data.get("group", "")))}
@@ -458,6 +549,9 @@ def action(cmd, data):
         new_name = str(data.get("to", "")).strip()
         if not old_name or not new_name:
             return {"ok": False, "msg": "缺少名称"}
+        v_ok, v_msg = valid_profile_name(new_name)
+        if not v_ok:
+            return {"ok": False, "msg": v_msg}
         rc, out = clashctl("profile-rename", old_name, new_name)
         return {"ok": rc == 0, "msg": out.strip()[-200:], "name": new_name}
     if cmd == "profile-remove":
@@ -466,6 +560,8 @@ def action(cmd, data):
         return {"ok": rc == 0, "msg": out}
     if cmd == "_log":
         print("[ui]", data.get("msg", ""), file=sys.stderr, flush=True)
+        return {"ok": True}
+    if cmd == "tray-sync":
         return {"ok": True}
     if cmd == "sysproxy":
         sysproxy_set(not sysproxy_state() if data.get("toggle") else bool(data.get("on")))
@@ -491,10 +587,16 @@ def action(cmd, data):
                 raise ValueError
         except Exception:
             return {"ok": False, "msg": "端口范围需在 1025-65534"}
+        was_tun = tun_running()
         save_yaml_top({"mixed-port": port})
         ok, msg = restart_core()
         if ok and sysproxy_state():
             sysproxy_set(True)
+        if ok and was_tun:
+            tun_stop()
+            tun_ok, tun_msg = tun_start()
+            if not tun_ok:
+                msg = (msg + "；TUN 重启失败: " + tun_msg).strip()
         return {"ok": ok, "port": port, "msg": msg}
     if cmd == "set-lan":
         on = bool(data.get("on"))
@@ -556,56 +658,95 @@ def make_server():
     srv.serve_forever()
 
 
-def make_tray(win):
+def make_tray(win, view=None, notify_ui=None):
     """面板托盘：优先 SNI（Xfce 4.20 只认这个），退回 AppIndicator / XEmbed。"""
-    from gi.repository import Gtk
+    from gi.repository import Gtk, GLib
 
     def open_win(*_a):
         win.show()
         win.present()
+        if view is not None:
+            try:
+                view.grab_focus()
+            except Exception:
+                pass
+
+    def toggle_win(*_a):
+        if win.get_visible() and win.is_active():
+            win.hide()
+        else:
+            open_win()
+
+    tray = None
+
+    def refresh(emit=False, force=False):
+        changed = False
+        try:
+            mode = get_mode()
+            sysp = bool(sysproxy_state())
+            tun = bool(tun_running())
+            for it in items:
+                old = it.get("state")
+                if it.get("type") == "radio":
+                    it["state"] = (it["id"] == {"rule": 3, "global": 4, "direct": 5}.get(mode))
+                elif it["id"] == 7:
+                    it["state"] = sysp
+                elif it["id"] == 8:
+                    it["state"] = tun
+                if it.get("state") != old:
+                    changed = True
+            if emit and (changed or force) and tray is not None and hasattr(tray, "bump"):
+                GLib.idle_add(lambda: (tray.bump(), False)[1])
+        except Exception:
+            pass
+        return changed
+
+    def run_bg(fn):
+        def _worker():
+            try:
+                fn()
+            finally:
+                refresh(emit=True, force=True)
+                if notify_ui:
+                    notify_ui()
+        threading.Thread(target=_worker, daemon=True).start()
 
     items = [
         {"id": 1, "label": "打开 Harbor", "callback": open_win},
         {"id": 2, "type": "separator"},
         {"id": 3, "label": "规则模式", "type": "radio", "state": False,
-         "callback": lambda: action("mode", {"mode": "rule"})},
+         "callback": lambda: run_bg(lambda: action("mode", {"mode": "rule"}))},
         {"id": 4, "label": "全局模式", "type": "radio", "state": False,
-         "callback": lambda: action("mode", {"mode": "global"})},
+         "callback": lambda: run_bg(lambda: action("mode", {"mode": "global"}))},
         {"id": 5, "label": "直连模式", "type": "radio", "state": False,
-         "callback": lambda: action("mode", {"mode": "direct"})},
+         "callback": lambda: run_bg(lambda: action("mode", {"mode": "direct"}))},
         {"id": 6, "type": "separator"},
         {"id": 7, "label": "系统代理", "type": "check", "state": False,
-         "callback": lambda: action("sysproxy", {"toggle": True})},
+         "callback": lambda: run_bg(lambda: action("sysproxy", {"toggle": True}))},
         {"id": 8, "label": "TUN 透明代理", "type": "check", "state": False,
-         "callback": lambda: action("tun", {"on": not tun_running()})},
+         "callback": lambda: run_bg(lambda: action("tun", {"on": not tun_running()}))},
         {"id": 9, "type": "separator"},
         {"id": 10, "label": "重启内核",
-         "callback": lambda: threading.Thread(target=restart_core, daemon=True).start()},
+         "callback": lambda: run_bg(restart_core)},
         {"id": 11, "label": "退出", "callback": lambda: action("quit", {})},
     ]
-    tray = None
-
-    def refresh():
-        if tray is None:
-            return
-        try:
-            mode = get_mode()
-            for it in items:
-                if it.get("type") == "radio":
-                    it["state"] = (it["id"] == {"rule": 3, "global": 4, "direct": 5}.get(mode))
-                elif it["id"] == 7:
-                    it["state"] = bool(sysproxy_state())
-                elif it["id"] == 8:
-                    it["state"] = tun_running()
-            tray.bump()
-        except Exception:
-            pass
 
     # 1) 自带的 SNI 实现
     try:
         sys.path.insert(0, HERE)
-        import sni
-        tray = sni.Tray(items, on_activate=open_win, icon="harbor")
+        import sni, time
+        tray = sni.Tray(items, on_activate=toggle_win,
+                        on_about_to_show=lambda: refresh(emit=False), icon="harbor")
+        tray._harbor_refresh = lambda force=False: refresh(emit=True, force=force)
+
+        def _watch():
+            time.sleep(0.5)
+            refresh(emit=True, force=True)
+            while True:
+                time.sleep(6)
+                refresh(emit=True, force=False)
+
+        threading.Thread(target=_watch, daemon=True).start()
         print("[tray] 使用内置 SNI", file=sys.stderr, flush=True)
         return tray
     except Exception as e:
@@ -676,9 +817,10 @@ def run_gui():
     with open(os.path.join(UI_DIR, "index.html"), "rb") as f:
         html = f.read().decode("utf-8")
 
-    state = {"win": None}
+    minimized = "--minimized" in sys.argv
+    state = {"win": None, "view": None, "tray": None, "first_activate": True}
 
-    def build(app):
+    def build(app, show=True):
         win = Gtk.Window(application=app, title="Harbor")
         win.set_default_size(1150, 770)
         win.set_position(Gtk.WindowPosition.CENTER)
@@ -696,6 +838,7 @@ def run_gui():
 
         ucm = WebKit2.UserContentManager()
         view = WebKit2.WebView.new_with_user_content_manager(ucm)
+        state["view"] = view
         settings = view.get_settings()
         settings.set_allow_universal_access_from_file_urls(True)
         settings.set_enable_developer_extras(True)
@@ -738,6 +881,10 @@ def run_gui():
                     res = action(cmd, data)
                 except Exception as e:
                     res = {"ok": False, "msg": str(e)}
+                if cmd in ("mode", "sysproxy", "tun", "restart", "tray-sync", "set-port"):
+                    tr = state.get("tray")
+                    if tr is not None and hasattr(tr, "_harbor_refresh"):
+                        tr._harbor_refresh()
                 script = "window.__bridgeReply && window.__bridgeReply(%s, %s)" % (
                     json.dumps(rid), json.dumps(res, ensure_ascii=False))
                 GLib.idle_add(js_eval, script)
@@ -759,15 +906,20 @@ def run_gui():
         except Exception:
             pass
 
-        # 让 WebView 一开始就拿到键盘焦点（否则输入框可能收不到按键）
+        # 确保窗口激活与点击时 WebView 拿到 GTK 键盘焦点，中文输入法和快捷键正常送达输入框
         try:
             view.connect("load-changed", lambda v, ev: v.grab_focus())
             view.connect("map", lambda v: v.grab_focus())
-            GLib.timeout_add(1200, lambda: (view.grab_focus(), False)[1])
+            view.connect("button-press-event",
+                         lambda v, _e: (v.grab_focus() if not v.has_focus() else None, False)[1])
+            win.connect("focus-in-event", lambda _w, _e: (view.grab_focus(), False)[1])
         except Exception:
             pass
 
-        make_tray(win)
+        state["tray"] = make_tray(
+            win, view=view,
+            notify_ui=lambda: GLib.idle_add(js_eval, "window.__syncAll && window.__syncAll()"),
+        )
         ucm.register_script_message_handler("clash")
         ucm.connect("script-message-received::clash", on_msg)
         view.load_html(html, "file:///")
@@ -775,17 +927,29 @@ def run_gui():
 
         # 关闭窗口 = 收进后台，进程继续跑（再点桌面图标会唤出窗口）
         win.connect("delete-event", lambda w, e: (w.hide(), True)[1])
-        win.show_all()
+        if show:
+            win.show_all()
+        else:
+            view.show()
         return win
 
     app = Gtk.Application(application_id="org.harbor.app",
                           flags=Gio.ApplicationFlags.FLAGS_NONE)
 
     def on_activate(a):
+        first = state["first_activate"]
+        state["first_activate"] = False
         if state["win"] is None:
-            state["win"] = build(a)
+            state["win"] = build(a, show=not (first and minimized))
+            if first and minimized:
+                return
         state["win"].show()
         state["win"].present()
+        if state["view"] is not None:
+            try:
+                state["view"].grab_focus()
+            except Exception:
+                pass
 
     app.connect("activate", on_activate)
     app.run(sys.argv[:1])

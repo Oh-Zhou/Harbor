@@ -38,7 +38,8 @@ find "$ROOT/usr/local/share/applications" -type f -exec chmod 644 {} +
 find "$ROOT/usr/local/share/licenses" -type d -exec chmod 755 {} +
 find "$ROOT/usr/local/share/licenses" -type f -exec chmod 644 {} +
 chmod 644 "$ROOT/usr/local/share/applications/harbor.desktop"
-chmod 644 "$ROOT/etc/rc.conf.d/harbor_fib"
+chmod 755 "$ROOT/etc/rc.conf.d"
+chmod 644 "$ROOT/etc/rc.conf.d/"*
 chmod 440 "$ROOT/usr/local/etc/sudoers.d/27-harbor"
 chown -R root:wheel "$ROOT"
 mkdir -p dist

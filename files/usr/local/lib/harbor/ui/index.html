@@ -77,7 +77,7 @@ canvas{width:100%;height:150px;display:block}
 .chip:hover{border-color:#41506b}
 .chip.on{border-color:var(--acc);background:rgba(79,140,255,.16)}
 .chip .d{font-size:11px;color:var(--mut)}
-.chip .d.ok{color:var(--grn)}.chip .d.bad{color:var(--red)}
+.chip .d.ok{color:var(--grn)}.chip .d.warn{color:#f3b34c}.chip .d.bad{color:var(--red)}
 .row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #232833}
 .row:last-child{border:0}
 .row .n{flex:1}
@@ -181,6 +181,8 @@ input:focus{border-color:var(--acc)}
       <div class="panel"><h2>系统</h2>
         <div class="row"><div class="n">系统代理</div>
           <div class="v"><span class="sysState">-</span><div class="sw swSys"></div></div></div>
+        <div class="row"><div class="n">开机自启（登录后后台驻留托盘）</div>
+          <div class="v"><span id="autoState">已关闭</span><div class="sw" id="swAuto"></div></div></div>
         <div class="row"><div class="n">内核状态</div><div class="v" id="coreState2">-</div></div>
         <div class="row"><div class="n">配置文件</div><div class="v" id="cfgPath">-</div></div>
         <div class="row"><div class="n">重启内核</div><button class="btn" id="bRestart2">重启</button></div>
@@ -196,7 +198,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const T={ov:'概览',px:'代理',sub:'订阅',cfg:'设置'};
 const HAS_BRIDGE=!!(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.clash);
 const API='http://127.0.0.1:9090';
-let _rid=0,_pending={},_tt=null,mode='rule',hist=[],sysOn=false,lanOn=false,wsDelay=2000;
+let _rid=0,_pending={},_tt=null,mode='rule',hist=[],sysOn=false,lanOn=false,autoOn=false,wsDelay=2000;
 
 window.__bridgeReply=(id,res)=>{const p=_pending[id];if(p){delete _pending[id];p(res)}};
 window.addEventListener('error',e=>{try{bridge('_log',{msg:(e.message||'')+' @'+(e.filename||'')+':'+(e.lineno||'')})}catch(_){}});
@@ -273,7 +275,7 @@ async function loadCfg(){
 }
 $$('#seg b').forEach(b=>b.onclick=async()=>{
   const r=await api('/configs',{method:'PATCH',body:JSON.stringify({mode:b.dataset.m})});
-  if(r!==null||await loadCfg()){mode=b.dataset.m;$$('#seg b').forEach(x=>x.classList.toggle('on',x.dataset.m===mode));}
+  if(r!==null||await loadCfg()){mode=b.dataset.m;$$('#seg b').forEach(x=>x.classList.toggle('on',x.dataset.m===mode));bridge('tray-sync');}
 });
 
 async function loadMeta(){
@@ -319,9 +321,11 @@ function traffic(){
     const w=new WebSocket('ws://127.0.0.1:9090/traffic');
     w.onopen=()=>{wsDelay=2000;};
     w.onmessage=e=>{const d=JSON.parse(e.data);const up=d.up||0,dn=d.down||d.dn||0;d.up=up;d.down=dn;
+      hist.push(d);if(hist.length>60)hist.shift();
+      if(document.hidden)return;
       $('#up').innerHTML=fmt(up);$('#dn').innerHTML=fmt(dn);
       const a=$('#lgUp'),b=$('#lgDn');if(a)a.textContent=fmt(up).replace(/<[^>]+>/g,'');if(b)b.textContent=fmt(dn).replace(/<[^>]+>/g,'');
-      hist.push(d);if(hist.length>60)hist.shift();drawChart();};
+      drawChart();};
     w.onclose=()=>{setTimeout(traffic,wsDelay);wsDelay=Math.min(wsDelay*2,15000);};
   }catch(e){}
 }
@@ -364,7 +368,8 @@ function renderProxyGroups(gs){
       const sp=document.createElement('span'); sp.textContent=n; c.appendChild(sp);
       const dv=delayCache[n];
       if(dv!==undefined){
-        const t=document.createElement('span'); t.className='d '+(dv>0?'ok':'bad');
+        const cls=dv>0?(dv<250?'ok':(dv<600?'warn':'bad')):'bad';
+        const t=document.createElement('span'); t.className='d '+cls;
         t.textContent=dv>0?(dv+'ms'):'超时'; c.appendChild(t);
       }
       c.onclick=async ev=>{ev.stopPropagation();
@@ -436,9 +441,16 @@ async function syncTun(){
   try{const t=await bridge('tun-state');setTunUI(!!(t&&t.on));}catch(e){}
 }
 
+function setAutoUI(on){
+  autoOn=!!on;
+  $('#swAuto')&&$('#swAuto').classList.toggle('on',autoOn);
+  $('#autoState')&&($('#autoState').textContent=autoOn?'已开启':'已关闭');
+}
+
 async function loadSys(){
   const s=await bridge('state');
   syncSysUI(s.sysproxy);
+  setAutoUI(s.autostart);
   lanOn=!!s.allow_lan;
   window.__rss=s.rss||0;
   const t=await bridge('tun-state');
@@ -452,6 +464,11 @@ $$('.swSys').forEach(e=>e.onclick=async()=>{
   const r=await bridge('sysproxy',{toggle:true});
   if(r.ok){syncSysUI(r.sysproxy);toast(r.sysproxy?'系统代理已开启':'系统代理已关闭');}
   else toast('操作失败');
+});
+$('#swAuto')&&($('#swAuto').onclick=async()=>{
+  const r=await bridge('autostart',{on:!autoOn});
+  if(r&&r.ok){setAutoUI(r.autostart);toast(r.autostart?'已开启开机自启（后台驻留托盘）':'已关闭开机自启');}
+  else toast('设置失败：'+((r&&r.msg)||''));
 });
 $('#swLan').onclick=async()=>{
   const on=!lanOn;
@@ -528,14 +545,22 @@ async function loadProfiles(){
       const ok=btn('确定',async()=>{
         const nv=(inp.value||'').trim();
         if(!nv){toast('名称不能为空');return;}
-        if(/[\\/]/.test(nv)){toast('名称不能包含斜杠');return;}
+        if(/[\\/|]/.test(nv)||/\s/.test(nv)||nv.startsWith('.')||nv.startsWith('-')||nv.includes('..')){
+          toast('名称不能含空格、斜杠、竖线(|)或前导点/横杠');return;
+        }
         if(nv===oldName){await loadProfiles();return;}
         const rr=await bridge('profile-rename',{from:oldName,to:nv});
         toast(rr.ok?('已重命名为 '+nv):('重命名失败：'+((rr&&rr.msg)||'')),3000);
         await loadProfiles();
       });
       const cancel=btn('取消',()=>loadProfiles());
+      inp.addEventListener('keydown',ev=>{
+        if(ev.isComposing||ev.keyCode===229)return;
+        if(ev.key==='Enter'){ev.preventDefault();ok.click();}
+        else if(ev.key==='Escape'){ev.preventDefault();loadProfiles();}
+      });
       n.append(inp,ok,cancel);
+      setTimeout(()=>{try{inp.focus();inp.select();}catch(_){}},0);
     }));
     ops.appendChild(btn('用量',async()=>{
       toast('查询订阅用量…',3000);
@@ -549,7 +574,9 @@ async function loadProfiles(){
     }));
     ops.appendChild(btn('删除',async()=>{
       if(!confirm('删除配置文件「'+p.name+'」？'))return;
-      const rr=await bridge('profile-remove',{name:p.name});
+      const rr=p.active
+        ? await runCoreAction('清理当前配置并重启内核…','profile-remove',{name:p.name})
+        : await bridge('profile-remove',{name:p.name});
       toast(rr.ok?'已删除':'删除失败',2500);await loadProfiles();
     }));
     row.append(n,ops);box.appendChild(row);
@@ -577,6 +604,13 @@ $('#bImport').onclick=async()=>{
   $('#importMsg').textContent=r.ok?('已导入「'+r.name+'」并切换'):('失败：'+(r.msg||''));
   if(r.ok){toast('已导入「'+r.name+'」');$('#subUrl').value='';$('#subName').value='';await loadProfiles();}
 };
+['#subUrl','#subName'].forEach(sel=>{
+  const el=$(sel);
+  el&&el.addEventListener('keydown',ev=>{
+    if(ev.isComposing||ev.keyCode===229)return;
+    if(ev.key==='Enter'){ev.preventDefault();$('#bImport').click();}
+  });
+});
 $('#bRestart').onclick=async()=>{
   toast('重启内核…',4000);
   const r=await runCoreAction('内核重启中…','restart');
@@ -584,10 +618,14 @@ $('#bRestart').onclick=async()=>{
 };
 $('#bRestart2').onclick=$('#bRestart').onclick;
 
-setInterval(syncTun,5000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncTun();});
+window.__syncAll=()=>{loadCfg();loadSys();syncTun();};
+setInterval(()=>{if(!document.hidden)syncTun();},5000);
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden){loadCfg();loadMeta();syncTun();drawChart();}
+});
 (async()=>{await loadCfg();await loadMeta();await loadSys();await syncTun();traffic();
-  setInterval(loadCfg,5000);setInterval(loadMeta,4000);})();
+  setInterval(()=>{if(!document.hidden)loadCfg();},5000);
+  setInterval(()=>{if(!document.hidden)loadMeta();},4000);})();
 </script>
 </body>
 </html>

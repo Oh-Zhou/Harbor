@@ -1,14 +1,15 @@
-name: harbor
-version: 1.1.2
-origin: net/harbor
-comment: Clash/Mihomo desktop panel for FreeBSD, includes sing-box TUN build
-maintainer: Pikabom
-www: https://github.com/pikabom/harbor
-prefix: /usr/local
-categories: [net, sysutils]
-licenses: [MIT, GPLv3]
-desc: |
-  Harbor：FreeBSD 上的 mihomo/clash 图形管理面板（GTK3 + WebKit2，无额外端口）。
-  功能：节点切换、订阅管理、端口/局域网设置、系统代理、TUN 透明代理、托盘菜单。
-  自带打过 FreeBSD TUN 补丁的 sing-box 1.14.6（with_gvisor + with_clash_api），
-  TUN 模式用 FIB 路由表隔离，避免代理自身流量回环。
+name: "harbor"
+version: "1.1.2"
+origin: "net/harbor"
+comment: "Clash/Mihomo desktop panel for FreeBSD, bundled with mihomo and sing-box TUN"
+maintainer: "Oh-Zhou"
+www: "https://github.com/Oh-Zhou/Harbor"
+prefix: "/usr/local"
+categories: ["net", "sysutils"]
+licenses: ["MIT", "GPLv3"]
+desc: <<EOD
+Harbor（港湾）：FreeBSD 上的 mihomo/clash 图形管理面板（GTK3 + WebKit2，无额外端口）。
+功能：节点切换与测速、多订阅管理（重命名/用量统计）、实时双线流量图、端口/局域网设置、
+系统代理、TUN 透明代理、SNI 托盘菜单与开机自启。
+包内自带 mihomo 内核与打过 FreeBSD TUN 补丁的 sing-box（FIB1 路由表隔离防回环）。
+EOD

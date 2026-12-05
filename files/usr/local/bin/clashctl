@@ -10,6 +10,22 @@ else
 fi
 PROF=/usr/local/etc/mihomo/profiles
 
+# 校验配置名：禁止路径穿越、斜杠、竖线、空白/控制字符与前导横杠/点
+valid_name() {
+  [ -n "$1" ] || { echo "配置名不能为空" >&2; return 1; }
+  case "$1" in
+    .*|-*|*/*|*\\*|*\|*|*".."*)
+      echo "配置名包含非法字符" >&2; return 1 ;;
+  esac
+  cleaned=$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\040\177')
+  if [ "$cleaned" != "$1" ]; then
+    echo "配置名不能包含空格或控制字符" >&2
+    return 1
+  fi
+  [ "${#1}" -le 64 ] || { echo "配置名过长（最多 64 字符）" >&2; return 1; }
+  return 0
+}
+
 # 内核服务选择：优先 Harbor 内置内核（harbor-core），其次系统 mihomo
 core_service() {
   if service harbor-core status >/dev/null 2>&1; then echo harbor-core
@@ -81,7 +97,7 @@ case "$1" in
   write-default) core_write_default; echo written ;;
   tun-start)
     TUN_CFG=/usr/local/etc/harbor/tun.json
-    [ -f "$TUN_CFG" ] || { echo "缺少 $TUN_CFG" >&2; exit 1; }
+    mkdir -p "$(dirname "$TUN_CFG")"
     if pgrep -f "sing-box run -c $TUN_CFG" >/dev/null; then
       if route -n get 8.8.8.8 2>/dev/null | grep -q 'interface: tun9'; then echo running; exit 0; fi
       pkill -f "sing-box run -c $TUN_CFG"; sleep 1
@@ -148,7 +164,13 @@ PY
       exit 1
     fi
     sleep 1
-    if env -u http_proxy -u https_proxy -u all_proxy /usr/local/bin/curl -sS -m 15 -o /dev/null https://www.baidu.com 2>/dev/null; then
+    probe_ok=0
+    if [ -x /usr/local/bin/curl ]; then
+      env -u http_proxy -u https_proxy -u all_proxy /usr/local/bin/curl -sS -m 15 -o /dev/null https://www.baidu.com 2>/dev/null && probe_ok=1
+    else
+      env -u http_proxy -u https_proxy -u all_proxy HTTP_PROXY="" HTTPS_PROXY="" /usr/bin/fetch -q -T 15 -o /dev/null https://www.baidu.com 2>/dev/null && probe_ok=1
+    fi
+    if [ "$probe_ok" = "1" ]; then
       echo started
     else
       echo "TUN 已建立但出口不通，已回滚" >&2
@@ -176,42 +198,43 @@ PY
     fi ;;
   profile-save)
     mkdir -p "$PROF"
-    [ -n "$2" ] || { echo "缺少配置名" >&2; exit 1; }
+    valid_name "$2" || exit 1
     cat > "$PROF/$2.yaml" ;;
   profile-seturl)
     mkdir -p "$PROF"
-    [ -n "$2" ] || exit 1
+    valid_name "$2" || exit 1
     cat > "$PROF/$2.url" ;;
   profile-setinfo)
-    mkdir -p "$PROF"; [ -n "$2" ] || exit 1; cat > "$PROF/$2.info" ;;
+    mkdir -p "$PROF"; valid_name "$2" || exit 1; cat > "$PROF/$2.info" ;;
   profile-getinfo)
+    valid_name "$2" || exit 1
     cat "$PROF/$2.info" 2>/dev/null ;;
   profile-geturl)
+    valid_name "$2" || exit 1
     cat "$PROF/$2.url" 2>/dev/null ;;
   profile-read)
+    valid_name "$2" || exit 1
     cat "$PROF/$2.yaml" 2>/dev/null ;;
   profile-setactive)
     mkdir -p "$PROF"
+    valid_name "$2" || exit 1
     echo "$2" > "$PROF/.active" ;;
   profile-active)
     cat "$PROF/.active" 2>/dev/null ;;
   profile-remove)
-    [ -n "$2" ] || exit 1
+    valid_name "$2" || exit 1
     a=$(cat "$PROF/.active" 2>/dev/null)
     rm -f "$PROF/$2.yaml" "$PROF/$2.url" "$PROF/$2.info"
     if [ "$a" = "$2" ]; then
       rm -f "$PROF/.active"
-      # 删掉的是正在用的配置：没有其它配置了就恢复默认空配置并重启内核，
-      # 否则面板代理页会一直显示已删除配置里的节点。
-      if ! ls "$PROF"/*.yaml >/dev/null 2>&1; then
-        core_write_default
-        core_restart
-      fi
+      # 删掉的是正在用的配置：无论还有没有其它订阅，都重置为空配置并重启内核，
+      # 避免内核继续跑已删除订阅的旧节点（剩余订阅可由用户手动点「应用」切换）。
+      core_write_default
+      core_restart >/dev/null 2>&1
     fi
     echo removed ;;
   profile-rename)
-    [ -n "$2" ] && [ -n "$3" ] || { echo "缺少名称" >&2; exit 1; }
-    case "$3" in */*|*\\*) echo "名称不能包含斜杠" >&2; exit 1 ;; esac
+    valid_name "$2" && valid_name "$3" || exit 1
     [ -f "$PROF/$2.yaml" ] || { echo "配置不存在" >&2; exit 1; }
     [ -e "$PROF/$3.yaml" ] && { echo "同名配置已存在" >&2; exit 1; }
     mv "$PROF/$2.yaml" "$PROF/$3.yaml"
@@ -237,7 +260,9 @@ PY
       echo "当前是 sing-box 后端，暂不支持行级写配置" >&2
       exit 2
     fi
+    mkdir -p "$(dirname "$MIHOMO_CFG")"
     cp -f "$MIHOMO_CFG" "$MIHOMO_CFG.bak.$(date +%s)" 2>/dev/null || true
+    ls -1t "$MIHOMO_CFG".bak.* 2>/dev/null | tail -n +4 | xargs rm -f 2>/dev/null || true
     cat > "$MIHOMO_CFG" ;;
   *)
     echo "用法: clashctl restart|start|stop|fix-cors|write-config|profile-*" >&2

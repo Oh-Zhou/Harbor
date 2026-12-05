@@ -106,11 +106,12 @@ class Tray:
               {"id":4,"label":"规则","type":"radio","state":bool,"callback":fn}]"""
 
     def __init__(self, items, title="Harbor", icon="preferences-system-network-proxy",
-                 on_activate=None):
+                 on_activate=None, on_about_to_show=None):
         self.items = items
         self.title = title
         self.icon = icon
         self.on_activate = on_activate
+        self.on_about_to_show = on_about_to_show
         self.revision = 1
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         self.busname = "org.kde.StatusNotifierItem-%d-1" % __import__("os").getpid()
@@ -267,23 +268,38 @@ class Tray:
             invocation.return_value(GLib.Variant("(ai)", ([],)))
             return
         if method == "AboutToShow":
-            invocation.return_value(GLib.Variant("(b)", (False,)))
+            iid, = params.unpack()
+            updated = False
+            if iid == 0 and self.on_about_to_show:
+                try:
+                    updated = bool(self.on_about_to_show())
+                    if updated:
+                        self.bump()
+                except Exception:
+                    updated = False
+            invocation.return_value(GLib.Variant("(b)", (updated,)))
             return
         invocation.return_value(None)
 
     # ---------------------------------------------------------------- menu popup
     def _popup_gtk_menu(self):
         try:
+            if self.on_about_to_show:
+                try:
+                    self.on_about_to_show()
+                except Exception:
+                    pass
             menu = Gtk.Menu()
             _radio_group = [None]
             for it in self.items:
-                if it.get("type") == "separator":
+                t = it.get("type", "standard")
+                if t == "separator":
                     menu.append(Gtk.SeparatorMenuItem())
                     continue
                 if t == "check":
                     mi = Gtk.CheckMenuItem.new_with_label(it.get("label", ""))
                     mi.set_active(bool(it.get("state")))
-                elif it.get("type") == "radio":
+                elif t == "radio":
                     if _radio_group[0] is None:
                         mi = Gtk.RadioMenuItem.new_with_label(None, it.get("label", ""))
                         _radio_group[0] = mi
