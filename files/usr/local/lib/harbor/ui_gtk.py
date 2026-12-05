@@ -423,7 +423,14 @@ class NativeUI:
             head.pack_start(self.label("当前 " + str(g.get("now") or "-"), "mut"),
                             False, False, 0)
             head.pack_start(self.label("%d 个" % len(g["all"]), "mut"), False, False, 0)
-            tbtn = self.btn("测速", lambda _x, nm=name: self.test_group(nm))
+            best = None
+            for nm in g["all"]:
+                d = self.delays.get(nm)
+                if isinstance(d, int) and d > 0 and (best is None or d < best):
+                    best = d
+            if best is not None:
+                head.pack_start(self.label("最快 %dms" % best, "mut"), False, False, 0)
+            tbtn = self.btn("测速", lambda _x=None, nm=name: self.test_group(nm))
             head.pack_start(tbtn, False, False, 0)
             holder.pack_start(head, False, False, 0)
 
@@ -482,21 +489,28 @@ class NativeUI:
         self.call("api", {"path": "/proxies/" + group, "method": "PUT",
                           "body": {"name": name}}, done)
 
-    def test_group(self, name):
+    def test_group(self, name, expand=True):
         def done(res):
             if res.get("ok") and isinstance(res.get("delays"), dict):
                 self.delays.update(res["delays"])
+                if expand:
+                    self.expanded[name] = True
+                self._render_groups({g["name"]: g for g in self.groups})
+            else:
                 self._render_groups({g["name"]: g for g in self.groups})
         self.call("delay", {"group": name}, done)
 
     def test_all_groups(self):
+        for g in self.groups:
+            self.expanded[g["name"]] = True
+
         def step(i):
             if i >= len(self.groups):
                 self.bt_delay.set_label("测全部延迟")
                 self.bt_delay.set_sensitive(True)
                 return False
             self.bt_delay.set_label("测速中…(%d/%d)" % (i + 1, len(self.groups)))
-            self.test_group(self.groups[i]["name"])
+            self.test_group(self.groups[i]["name"], expand=False)
             GLib.timeout_add(300, lambda: step(i + 1))
             return False
         self.bt_delay.set_sensitive(False)
