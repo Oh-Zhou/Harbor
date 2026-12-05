@@ -43,27 +43,31 @@ QUIT = {"fn": None, "tray": None}
 
 
 def request_quit(source="unknown"):
-    """退出应用：先把日志刷掉，然后强制退出（托盘/面板共用，保证 100% 退得掉）。"""
+    """退出应用。
+
+    注意：调用可能发生在 DBus 方法处理函数里（托盘菜单点击），这时不能立刻关闭
+    SNI 的 DBus 连接，否则调用方会收到 NoReply、面板可能残留图标。所以先让方法
+    正常返回并发出回复，再由后台线程注销图标并强制退出。
+    """
     try:
         print("[app] quit via %s" % source, file=sys.stderr, flush=True)
         sys.stdout.flush()
         sys.stderr.flush()
     except Exception:
         pass
-    tray = QUIT.get("tray")
-    if tray is not None and hasattr(tray, "shutdown"):
-        try:
-            tray.shutdown()
-        except Exception:
-            pass
-        time.sleep(0.35)  # 给面板处理 Unregistered 的时间，避免图标残留
-    fn = QUIT.get("fn")
-    if fn:
-        try:
-            fn()
-        except Exception:
-            pass
-    threading.Timer(0.1, lambda: os._exit(0)).start()
+
+    def _sequence():
+        time.sleep(0.15)  # 让 DBus 方法回复先发出去
+        tray = QUIT.get("tray")
+        if tray is not None and hasattr(tray, "shutdown"):
+            try:
+                tray.shutdown()
+            except Exception:
+                pass
+        time.sleep(0.35)  # 给面板处理 Unregistered 的时间
+        os._exit(0)
+
+    threading.Thread(target=_sequence, daemon=True).start()
 
 
 def sh(cmd, timeout=20):
