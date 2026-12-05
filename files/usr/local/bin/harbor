@@ -1,0 +1,5 @@
+#!/bin/sh
+# FreeBSD 下 WebKit 合成器容易崩溃，强制软件渲染
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
+export WEBKIT_FORCE_SANDBOX=0
+exec /usr/local/bin/python3 /usr/local/lib/harbor/app.py

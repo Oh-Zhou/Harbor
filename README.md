@@ -1,0 +1,80 @@
+<p align="center">
+  <img src="assets/harbor.svg" width="120" alt="Harbor">
+</p>
+
+# Harbor
+
+> 中文名：港湾
+
+FreeBSD 上的 mihomo/clash 图形管理面板，自带打过 FreeBSD TUN 补丁的 sing-box。
+
+GTK3 + WebKit2，**不额外占用本地端口**（界面通过 WebKit JS 消息桥直接和后台 Python 通信）。
+
+## 功能
+
+- 概览：实时上下行、内存、连接数
+- 代理：按组折叠展示节点（默认收起，记住展开状态），节点测速显示 ms，点节点热切换
+- 订阅：多份配置像 Clash Verge 一样管理（应用 / 更新 / 删除）
+- 设置：混合端口自定义（改完自动重启内核）、局域网代理、系统代理
+- **TUN 透明代理**：自带打过 FreeBSD TUN 补丁的 `sing-box 1.14.6`（`with_gvisor` + `with_clash_api`），脚本接管路由，失败自动回滚
+- 托盘：SNI 图标 + 右键菜单（模式 / 系统代理 / TUN / 重启内核）
+- 关窗口收进后台，桌面图标再点即唤出
+
+## 安装
+
+```sh
+pkg install -y mihomo python312 py312-gobject3 webkit2-gtk_41
+pkg add -f harbor-1.0.1.pkg
+
+# 首次装完执行一次（之后开机由 rc 服务自动做）：
+service harbor-fib start
+service mihomo restart
+```
+
+`harbor-fib` 服务会：给内核开第二个路由表（FIB1）、给 mihomo 的 rc 脚本打补丁让它跑在 FIB1 里。
+没做过这一步就开 TUN，代理自己会被 TUN 再抓一次形成回环 —— `clashctl tun-start` 会检测并自动补上。
+
+> TUN 需要 `net.fibs=2`（写入 `/boot/loader.conf`）和 `net.add_addr_allfibs=1`（写入 `/etc/sysctl.conf`），装包时已自动配置，**重启一次**后完全生效（不重启也能用，脚本会运行时打开）。
+
+## 为什么 TUN 要这么绕
+
+FreeBSD 上：
+
+1. mihomo 自带的 TUN 只支持 Linux/Windows/macOS，FreeBSD 直接报 `configure tun interface: invalid argument`；
+2. sing-box 的 FreeBSD 补丁里 `auto_route` 有 bug，开启后 5 秒自关，所以由 `clashctl tun-start` 手工接管 `0.0.0.0/1` 和 `128.0.0.0/1` 路由；
+3. 协议栈只能用 `system`（`gvisor` 会卡大包，TLS 握手后无数据）；
+4. 最大的坑：默认路由被 TUN 接管后，**代理自己的出站流量也会被 TUN 抓走**，形成无限回环（实测能瞬间堆到几万连接）。解法是把 mihomo 放进独立的 FIB1 路由表，它的出站和 DNS 不经过 FIB0 的 TUN 路由。
+
+## 自己编译 sing-box（可选）
+
+```sh
+# /etc/make.conf
+net_sing-box_SET+=CLASH_API GVISOR QUIC UTLS
+GO_GOSUMDB=off
+GO_GOPROXY=https://goproxy.cn,direct
+
+pkg install -y go127
+cd /usr/ports/net/sing-box && make deinstall reinstall
+sing-box version   # Tags: with_clash_api,with_gvisor,with_quic,with_utls
+```
+
+## 打包
+
+```sh
+./build.sh          # 产物在 dist/harbor-1.0.1.pkg
+```
+
+`build.sh` 会把 `/usr/local/bin/sing-box` 打进包里的 `/usr/local/libexec/harbor/sing-box`，面板 TUN 优先用这个自带版本，不影响系统里 ports 装的 sing-box。
+
+## 常用命令
+
+```sh
+clashctl restart      # 重启代理内核
+clashctl tun-start    # 开 TUN（自动校验，失败回滚）
+clashctl tun-state    # on / off
+clashctl tun-stop
+```
+
+## 许可
+
+MIT

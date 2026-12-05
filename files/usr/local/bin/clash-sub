@@ -1,0 +1,33 @@
+#!/bin/sh
+# 用法: sudo clash-sub <Clash 订阅链接>
+set -e
+[ $# -eq 1 ] || { echo "用法: sudo clash-sub <Clash 订阅链接>" >&2; exit 1; }
+url="$1"
+tmp=/tmp/clash-sub.yaml
+echo "下载订阅 ..."
+curl -sSL -m 120 -A 'clash-verge/v2.0.0' -o "$tmp" "$url"
+[ -s "$tmp" ] || { echo "订阅下载失败"; exit 1; }
+grep -qE '^(proxies|proxy-groups|Proxy):' "$tmp" || { echo "内容不像 Clash 配置，检查链接"; exit 1; }
+cp -f /usr/local/etc/mihomo/config.yaml "/usr/local/etc/mihomo/config.yaml.bak.$(date +%s)"
+grep -vE '^(external-controller|external-ui|external-ui-name|secret|bind-address|mixed-port|allow-lan):' "$tmp" > /usr/local/etc/mihomo/config.yaml
+cat >> /usr/local/etc/mihomo/config.yaml <<'YML'
+
+# ---- 本机环境设置（clash-sub 自动追加）----
+bind-address: '127.0.0.1'
+external-controller: 127.0.0.1:9090
+external-ui: /var/db/mihomo/ui
+external-ui-name: metacubexd
+secret: ""
+mixed-port: 7890
+allow-lan: false
+YML
+if /usr/local/bin/mihomo -t -d /var/db/mihomo -f /usr/local/etc/mihomo/config.yaml >/tmp/clash-test.log 2>&1; then
+  service mihomo restart >/dev/null 2>&1
+  sleep 3
+  echo "订阅已应用，mihomo 已重启"
+  echo "面板: http://127.0.0.1:9090/ui/"
+else
+  echo "配置校验失败，已保留旧配置："
+  tail -5 /tmp/clash-test.log
+  exit 1
+fi

@@ -1,0 +1,27 @@
+#!/bin/sh
+# 给代理服务准备独立路由表 FIB1：
+# TUN 模式会在 FIB0 加 0.0.0.0/1 路由把全机流量送进 tun，
+# 代理自身的出站流量必须走 FIB1，否则会被 TUN 再抓一次形成回环。
+sysctl net.fibs=2 >/dev/null 2>&1
+if [ "$(sysctl -n net.fibs 2>/dev/null)" -lt 2 ]; then
+  echo "无法启用第二个路由表 net.fibs" >&2
+  exit 1
+fi
+sysctl net.add_addr_allfibs=1 >/dev/null 2>&1
+
+# 环回
+route add -net 127.0.0.0/8 -iface lo0 -fib 1 >/dev/null 2>&1
+
+gw=$(route -n get default 2>/dev/null | awk '/gateway:/{print $2; exit}')
+if [ -n "$gw" ]; then
+  route add -net default "$gw" -fib 1 >/dev/null 2>&1
+fi
+
+# 把 FIB0 里的直连网段（排除 tun/lo）复制到 FIB1
+netstat -rn -f inet 2>/dev/null | awk '$3 ~ /^U/ && $4 != "lo0" && $4 !~ /^tun/ {print $1, $4}' | while read dest iface; do
+  case "$dest" in
+    default) continue ;;
+  esac
+  route add -net "$dest" -iface "$iface" -fib 1 >/dev/null 2>&1
+done
+exit 0

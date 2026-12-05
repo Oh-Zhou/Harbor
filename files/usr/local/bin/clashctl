@@ -1,0 +1,169 @@
+#!/bin/sh
+# Harbor用的内核控制小工具（root）
+MIHOMO_CFG=/usr/local/etc/mihomo/config.yaml
+SINGBOX_CFG=/usr/local/etc/sing-box/config.json
+# 优先用本包自带的 sing-box（打过 FreeBSD TUN / gvisor / clash_api 补丁的版本）
+if [ -x /usr/local/libexec/harbor/sing-box ]; then
+  SINGBOX_BIN=/usr/local/libexec/harbor/sing-box
+else
+  SINGBOX_BIN=/usr/local/bin/sing-box
+fi
+PROF=/usr/local/etc/mihomo/profiles
+
+fix_cors() {
+  [ -f "$MIHOMO_CFG" ] || return 0
+  grep -q "^external-controller-cors:" "$MIHOMO_CFG" && return 0
+  printf "\nexternal-controller-cors:\n  allow-origins: [\"*\"]\n  allow-private-network: true\n" >> "$MIHOMO_CFG"
+}
+
+case "$1" in
+  restart)
+    fix_cors
+    service mihomo restart 2>/dev/null || service sing-box restart 2>/dev/null ;;
+  start)
+    fix_cors
+    service mihomo start 2>/dev/null || service sing-box start 2>/dev/null ;;
+  stop)
+    service mihomo stop 2>/dev/null; service sing-box stop 2>/dev/null ;;
+  fix-cors) fix_cors ;;
+  tun-start)
+    TUN_CFG=/usr/local/etc/harbor/tun.json
+    [ -f "$TUN_CFG" ] || { echo "缺少 $TUN_CFG" >&2; exit 1; }
+    if pgrep -f "sing-box run -c $TUN_CFG" >/dev/null; then
+      if route -n get 8.8.8.8 2>/dev/null | grep -q 'interface: tun9'; then echo running; exit 0; fi
+      pkill -f "sing-box run -c $TUN_CFG"; sleep 1
+    fi
+    # 清理残留的 tun9，避免新实例复用到半死状态的接口
+    i=0
+    while [ $i -lt 25 ]; do
+      ifconfig tun9 >/dev/null 2>&1 || break
+      i=$((i+1)); sleep 0.2
+    done
+    ifconfig tun9 destroy >/dev/null 2>&1
+    route delete -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+    route delete -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+    # 首次使用（rc 未打补丁）时先让 mihomo 改用 FIB1 启动，否则 TUN 会回环
+    if ! grep -q "setfib -F 1" /usr/local/etc/rc.d/mihomo 2>/dev/null; then
+      /usr/local/bin/harbor-fib-setup >/dev/null 2>&1
+      service mihomo restart >/dev/null 2>&1
+      sleep 2
+    fi
+    /usr/local/bin/fib1-setup || { echo "FIB1 准备失败" >&2; exit 1; }
+    # mihomo 必须在 FIB1 里跑，否则它的出站流量会被 TUN 再抓一次形成回环
+    if ! pgrep -f "mihomo -d" >/dev/null; then service mihomo start >/dev/null 2>&1; sleep 2; fi
+    MIXED=$(python3 -c 'import re; s=open("/usr/local/etc/mihomo/config.yaml",errors="replace").read(); m=re.search(r"^mixed-port:\s*(\d+)",s,re.M); print(m.group(1) if m else 7890)')
+    python3 - "$TUN_CFG" "$MIXED" <<'PY'
+import json,sys
+p,port=sys.argv[1],int(sys.argv[2])
+cfg={"log":{"level":"info","timestamp":True},
+ "inbounds":[{"type":"tun","tag":"tun-in","interface_name":"tun9",
+   "address":["172.19.0.1/30"],"mtu":1500,
+   "auto_route":False,"strict_route":False,"stack":"system"}],
+ "outbounds":[{"type":"socks","tag":"proxy","server":"127.0.0.1","server_port":port,"version":"5"},
+              {"type":"direct","tag":"direct"}],
+ "route":{"final":"proxy","auto_detect_interface":False}}
+open(p,"w").write(json.dumps(cfg,indent=2))
+PY
+    /usr/sbin/daemon -o /var/log/sing-box-tun.log -p /var/run/clash-tun.pid "$SINGBOX_BIN" run -c "$TUN_CFG" || { echo "启动 sing-box 失败" >&2; exit 1; }
+    i=0
+    while [ $i -lt 40 ]; do
+      ifconfig tun9 2>/dev/null | grep -q 'inet 172.19.0.1' && break
+      i=$((i+1)); sleep 0.25
+    done
+    if ! ifconfig tun9 2>/dev/null | grep -q 'inet 172.19.0.1'; then
+      echo "tun9 未就绪" >&2
+      pkill -f "sing-box run -c $TUN_CFG"
+      ifconfig tun9 destroy >/dev/null 2>&1
+      exit 1
+    fi
+    # 接管默认路由：必要时重试，直到 8.8.8.8 真的走 tun9
+    ok=0
+    j=0
+    while [ $j -lt 12 ]; do
+      route add -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+      route add -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+      sleep 0.5
+      if route -n get 8.8.8.8 2>/dev/null | grep -q 'interface: tun9'; then ok=1; break; fi
+      j=$((j+1))
+    done
+    if [ "$ok" != "1" ]; then
+      echo "路由接管失败" >&2
+      route delete -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+      route delete -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+      pkill -f "sing-box run -c $TUN_CFG"
+      ifconfig tun9 destroy >/dev/null 2>&1
+      exit 1
+    fi
+    sleep 1
+    if env -u http_proxy -u https_proxy -u all_proxy /usr/local/bin/curl -sS -m 15 -o /dev/null https://www.baidu.com 2>/dev/null; then
+      echo started
+    else
+      echo "TUN 已建立但出口不通，已回滚" >&2
+      route delete -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+      route delete -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+      pkill -f "sing-box run -c $TUN_CFG"
+      ifconfig tun9 destroy >/dev/null 2>&1
+      exit 1
+    fi ;;
+  tun-stop)
+    TUN_CFG=/usr/local/etc/harbor/tun.json
+    route delete -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+    route delete -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
+    pkill -f "sing-box run -c $TUN_CFG" 2>/dev/null
+    rm -f /var/run/clash-tun.pid
+    sleep 1
+    ifconfig tun9 destroy >/dev/null 2>&1
+    echo stopped ;;
+  tun-state)
+    TUN_CFG=/usr/local/etc/harbor/tun.json
+    if pgrep -f "sing-box run -c $TUN_CFG" >/dev/null && route -n get 8.8.8.8 2>/dev/null | grep -q 'interface: tun9'; then
+      echo on
+    else
+      echo off
+    fi ;;
+  profile-save)
+    mkdir -p "$PROF"
+    [ -n "$2" ] || { echo "缺少配置名" >&2; exit 1; }
+    cat > "$PROF/$2.yaml" ;;
+  profile-seturl)
+    mkdir -p "$PROF"
+    [ -n "$2" ] || exit 1
+    cat > "$PROF/$2.url" ;;
+  profile-geturl)
+    cat "$PROF/$2.url" 2>/dev/null ;;
+  profile-read)
+    cat "$PROF/$2.yaml" 2>/dev/null ;;
+  profile-setactive)
+    mkdir -p "$PROF"
+    echo "$2" > "$PROF/.active" ;;
+  profile-active)
+    cat "$PROF/.active" 2>/dev/null ;;
+  profile-remove)
+    [ -n "$2" ] || exit 1
+    rm -f "$PROF/$2.yaml" "$PROF/$2.url"
+    a=$(cat "$PROF/.active" 2>/dev/null)
+    [ "$a" = "$2" ] && rm -f "$PROF/.active"
+    echo removed ;;
+  profile-list)
+    mkdir -p "$PROF"
+    a=$(cat "$PROF/.active" 2>/dev/null)
+    for f in "$PROF"/*.yaml; do
+      [ -f "$f" ] || continue
+      n=$(basename "$f" .yaml)
+      if [ "$n" = "$a" ]; then
+        echo "$n|1"
+      else
+        echo "$n|0"
+      fi
+    done ;;
+  write-config)
+    if [ -f "$SINGBOX_CFG" ] && [ ! -f "$MIHOMO_CFG" ]; then
+      echo "当前是 sing-box 后端，暂不支持行级写配置" >&2
+      exit 2
+    fi
+    cp -f "$MIHOMO_CFG" "$MIHOMO_CFG.bak.$(date +%s)" 2>/dev/null || true
+    cat > "$MIHOMO_CFG" ;;
+  *)
+    echo "用法: clashctl restart|start|stop|fix-cors|write-config|profile-*" >&2
+    exit 1 ;;
+esac

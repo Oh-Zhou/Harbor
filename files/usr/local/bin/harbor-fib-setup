@@ -1,0 +1,38 @@
+#!/bin/sh
+# 把 mihomo 的启动方式改成在 FIB1 里跑，并让 rc 脚本启动前准备 FIB1 路由。
+# TUN 模式必须在 FIB0 接管默认路由，如果代理自己也走 FIB0 就会把流量再抓回来形成环。
+# 幂等：重复执行无副作用。
+set -e
+RC=/usr/local/etc/rc.d/mihomo
+[ -f "$RC" ] || exit 0
+
+PY_BIN=/usr/local/bin/python3
+[ -x "$PY_BIN" ] || PY_BIN=$(command -v python3)
+command -v "$PY_BIN" >/dev/null 2>&1 || { echo "缺少 python3" >&2; exit 1; }
+"$PY_BIN" - "$RC" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, errors="replace").read()
+changed = False
+if "/usr/sbin/setfib -F 1" not in s:
+    s = s.replace("-u ${mihomo_user} ${procname}",
+                  "-u ${mihomo_user} /usr/sbin/setfib -F 1 ${procname}")
+    changed = True
+if "fib1-setup" not in s:
+    s = s.replace("mihomo_precmd()\n{\n",
+                  "mihomo_precmd()\n{\n\t/usr/local/bin/fib1-setup >/dev/null 2>&1\n")
+    changed = True
+if changed:
+    open(p, "w").write(s)
+    print("rc.d/mihomo patched")
+else:
+    print("rc.d/mihomo already patched")
+PY
+
+# 内核特性：第二个路由表 + 新地址同步到所有路由表
+grep -q '^net.fibs=2' /boot/loader.conf 2>/dev/null || echo 'net.fibs=2' >> /boot/loader.conf
+grep -q '^net.add_addr_allfibs=1' /etc/sysctl.conf 2>/dev/null || echo 'net.add_addr_allfibs=1' >> /etc/sysctl.conf
+sysctl net.fibs=2 >/dev/null 2>&1 || true
+sysctl net.add_addr_allfibs=1 >/dev/null 2>&1 || true
+/usr/local/bin/fib1-setup >/dev/null 2>&1 || true
+echo "FIB1 ready for mihomo (TUN 用)"

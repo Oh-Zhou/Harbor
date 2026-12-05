@@ -1,0 +1,26 @@
+#!/bin/sh
+#
+# PROVIDE: harbor_fib
+# REQUIRE: NETWORKING
+# BEFORE: mihomo
+# KEYWORD: shutdown
+#
+# 开机时给 TUN 准备第二个路由表，并把 mihomo 的 rc 脚本改成在 FIB1 里启动。
+# 关闭：sysrc harbor_fib_enable=NO
+#
+. /etc/rc.subr
+
+name="harbor_fib"
+rcvar="harbor_fib_enable"
+start_cmd="${name}_start"
+stop_cmd=":"
+
+harbor_fib_start()
+{
+	/usr/local/bin/harbor-fib-setup >/dev/null 2>&1 || \
+		echo "harbor-fib: 准备 FIB1 失败（TUN 将不可用）" >&2
+}
+
+load_rc_config $name
+: ${harbor_fib_enable:=NO}
+run_rc_command "$1"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Harbor
+Name[zh_CN]=Harbor
+Comment=代理管理（节点 / 订阅 / 系统代理 / 端口）
+Exec=/usr/local/bin/harbor
+Icon=harbor
+Terminal=false
+Categories=Network;System;

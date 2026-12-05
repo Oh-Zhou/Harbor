@@ -1,0 +1,2 @@
+# 让 TUN 透明代理可用的 FIB1 路由表（harbor 包提供）
+harbor_fib_enable="YES"
