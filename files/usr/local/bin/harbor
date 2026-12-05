@@ -5,4 +5,8 @@
 # 甚至整个 WebView 不重绘（表现为输入框里打字看不见、界面像卡住）。
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 export GDK_BACKEND=x11
+# 输入法：面板是独立进程启动的，显式带上 ibus 环境，否则中文输入不生效
+: "${GTK_IM_MODULE:=ibus}"; export GTK_IM_MODULE
+: "${XMODIFIERS:=@im=ibus}"; export XMODIFIERS
+: "${QT_IM_MODULE:=ibus}"; export QT_IM_MODULE
 exec /usr/local/bin/python3 /usr/local/lib/harbor/app.py "$@"

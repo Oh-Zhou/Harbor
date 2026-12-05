@@ -400,49 +400,71 @@ class NativeUI:
                   if g.get("all") and g["all"] and g.get("name") != "GLOBAL"]
         self.groups = groups
         if not groups:
-            self.grp_box.pack_start(self.label("还没有代理组（先去订阅页导入）", "mut"), False, False, 0)
+            self.grp_box.pack_start(self.label("还没有代理组（先去订阅页导入）", "mut"),
+                                    False, False, 0)
             self.grp_box.show_all()
             return
         for g in groups:
-            exp = Gtk.Expander()
-            exp.set_expanded(bool(self.expanded.get(g["name"])))
-            exp.connect("activate", lambda e, name=g["name"]: self.expanded.__setitem__(
-                name, e.get_expanded()))
+            name = g["name"]
+            holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            holder.get_style_context().add_class("panel")
             head = Gtk.Box(spacing=8)
-            head.pack_start(self.label(g.get("name", ""), "group-title"), False, False, 0)
-            tag = g.get("type", "")
-            head.pack_start(self.label(tag, "mut"), False, False, 0)
+            head.set_margin_top(6)
+            head.set_margin_bottom(6)
+            head.set_margin_start(10)
+            head.set_margin_end(10)
+            open_now = bool(self.expanded.get(name))
+            arrow = Gtk.Button(label="▾" if open_now else "▸")
+            arrow.set_relief(Gtk.ReliefStyle.NONE)
+            head.pack_start(arrow, False, False, 0)
+            head.pack_start(self.label(name, "grpname"), False, False, 0)
+            head.pack_start(self.label(g.get("type", ""), "mut"), False, False, 0)
             head.pack_start(Gtk.Box(), True, True, 0)
-            head.pack_start(self.label("当前 " + str(g.get("now") or "-"), "mut"), False, False, 0)
+            head.pack_start(self.label("当前 " + str(g.get("now") or "-"), "mut"),
+                            False, False, 0)
             head.pack_start(self.label("%d 个" % len(g["all"]), "mut"), False, False, 0)
-            tbtn = self.btn("测速", lambda name=g["name"]: self.test_group(name))
+            tbtn = self.btn("测速", lambda _x, nm=name: self.test_group(nm))
             head.pack_start(tbtn, False, False, 0)
-            exp.set_label_widget(head)
+            holder.pack_start(head, False, False, 0)
+
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            body.set_margin_bottom(8)
+            body.set_margin_start(10)
+            body.set_margin_end(10)
             flow = Gtk.FlowBox()
             flow.set_selection_mode(Gtk.SelectionMode.NONE)
             flow.set_max_children_per_line(8)
             flow.set_column_spacing(6)
             flow.set_row_spacing(6)
-            flow.set_margin_top(8)
-            flow.set_margin_bottom(4)
-            flow.set_margin_start(8)
-            flow.set_margin_end(8)
-            for name in g["all"]:
+            for nm in g["all"]:
                 b = Gtk.ToggleButton()
-                b.set_active(name == g.get("now"))
+                b.set_active(nm == g.get("now"))
                 hb = Gtk.Box(spacing=6)
-                hb.pack_start(self.label(name), False, False, 0)
-                d = self.delays.get(name)
+                hb.pack_start(self.label(nm), False, False, 0)
+                d = self.delays.get(nm)
                 if d is not None:
+                    hb.pack_start(self.label("超时" if d <= 0 else "%dms" % d, "mut"),
+                                  False, False, 0)
                     cls = "delay-bad" if d <= 0 else ("delay-ok" if d < 250 else
                                                       ("delay-warn" if d < 600 else "delay-bad"))
-                    hb.pack_start(self.label("超时" if d <= 0 else "%dms" % d, "mut"), False, False, 0)
                     b.get_style_context().add_class(cls)
                 b.add(hb)
-                b.connect("toggled", lambda w, grp=g["name"], nm=name: self.select_node(w, grp, nm))
+                b.connect("toggled", lambda w, grp=name, node=nm: self.select_node(w, grp, node))
                 flow.add(b)
-            exp.add(flow)
-            self.grp_box.pack_start(exp, False, False, 0)
+            body.pack_start(flow, False, False, 0)
+            body.set_visible(open_now)
+            holder.pack_start(body, False, False, 0)
+
+            def on_toggle(_w, gname=name, arrow_w=arrow, body_w=body):
+                want = not bool(self.expanded.get(gname))
+                self.expanded[gname] = want
+                arrow_w.set_label("▾" if want else "▸")
+                body_w.set_visible(want)
+                if want:
+                    body_w.show_all()
+
+            arrow.connect("clicked", on_toggle)
+            self.grp_box.pack_start(holder, False, False, 0)
         self.grp_box.show_all()
 
     def toggle_all_groups(self):
@@ -536,7 +558,9 @@ class NativeUI:
             row = Gtk.Box(spacing=8)
             left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             name_row = Gtk.Box(spacing=8)
-            name_row.pack_start(self.label(p["name"]), False, False, 0)
+            name_box = Gtk.Box(spacing=6)
+            name_box.pack_start(self.label(p["name"]), False, False, 0)
+            name_row.pack_start(name_box, False, False, 0)
             if p.get("active"):
                 name_row.pack_start(self.label("当前", "chip"), False, False, 0)
             left.pack_start(name_row, False, False, 0)
@@ -563,7 +587,8 @@ class NativeUI:
             if not p.get("active"):
                 row.pack_start(self.btn("应用", lambda n=p["name"]: self.apply_profile(n)),
                                False, False, 0)
-            row.pack_start(self.btn("重命名", lambda n=p["name"], w=None: self.rename_profile(n)),
+            row.pack_start(self.btn("重命名",
+                                    lambda n=p["name"], bx=name_box: self.rename_inline(n, bx)),
                            False, False, 0)
             row.pack_start(self.btn("用量", lambda n=p["name"]: self.usage_profile(n)),
                            False, False, 0)
@@ -600,6 +625,34 @@ class NativeUI:
             self.call("restart", {}, lambda r: None)
         else:
             self.call("profile-remove", {"name": name}, done)
+
+    def rename_inline(self, name, name_box):
+        """在行内直接改名，避免弹窗导致输入法不跟随。"""
+        for ch in list(name_box.get_children()):
+            name_box.remove(ch)
+        entry = Gtk.Entry()
+        entry.set_text(name)
+        entry.set_width_chars(18)
+        entry.show()
+        ok = self.btn("确定", lambda: commit())
+        cancel = self.btn("取消", lambda: self.refresh_profiles())
+        for w in (ok, cancel):
+            w.show()
+        name_box.pack_start(entry, False, False, 0)
+        name_box.pack_start(ok, False, False, 0)
+        name_box.pack_start(cancel, False, False, 0)
+        GLib.idle_add(lambda: (entry.grab_focus(), False)[1])
+        entry.connect("activate", lambda _e: commit())
+
+        def commit():
+            new = entry.get_text().strip()
+            if not new or new == name:
+                self.refresh_profiles()
+                return
+
+            def done(res):
+                self._after_profiles(res, "已重命名为 " + new)
+            self.call("profile-rename", {"from": name, "to": new}, done)
 
     def rename_profile(self, name):
         dlg = Gtk.Dialog(title="重命名", transient_for=self.win, flags=0)

@@ -876,7 +876,10 @@ def make_tray(win, view=None, notify_ui=None, reload_ui=None):
         # 注意：id 必须保持稳定。Xfce 面板会缓存菜单布局，若 id 变了，
         # 旧布局里"退出"按钮点下去会落到新 id 的"刷新界面"上（表现为点了没用）。
         {"id": 11, "label": "退出", "callback": lambda: request_quit("tray")},
-        {"id": 12, "label": "刷新界面", "callback": lambda: reload_ui and reload_ui()},
+        # 旧版本菜单缓存里 12 是"退出"：保留一个隐藏别名，避免点旧菜单没反应
+        {"id": 12, "label": "退出", "visible": False,
+         "callback": lambda: request_quit("tray-legacy")},
+        {"id": 13, "label": "刷新界面", "callback": lambda: reload_ui and reload_ui()},
     ]
 
     # 1) 自带的 SNI 实现
