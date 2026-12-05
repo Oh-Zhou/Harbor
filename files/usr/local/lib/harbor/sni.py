@@ -113,7 +113,14 @@ class Tray:
         self.on_activate = on_activate
         self.on_about_to_show = on_about_to_show
         self.revision = 1
-        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        # 用独立连接而不是共享 session 连接：退出时能确定性地关闭，
+        # 让 StatusNotifierWatcher 马上发 Unregistered，避免托盘残留一个"幽灵"图标。
+        addr = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+        self.bus = Gio.DBusConnection.new_for_address_sync(
+            addr,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+            | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
         self.busname = "org.kde.StatusNotifierItem-%d-1" % __import__("os").getpid()
 
         self._sni_info = Gio.DBusNodeInfo.new_for_xml(SNI_XML)
@@ -121,12 +128,13 @@ class Tray:
 
         Gio.bus_own_name_on_connection(self.bus, self.busname,
                                        Gio.BusNameOwnerFlags.NONE, None, None)
-        self.bus.register_object("/StatusNotifierItem",
+        self._reg_ids = []
+        self._reg_ids.append(self.bus.register_object("/StatusNotifierItem",
                                  self._sni_info.interfaces[0],
-                                 self._on_sni_call, self._get_prop, None)
-        self.bus.register_object("/MenuBar",
+                                 self._on_sni_call, self._get_prop, None))
+        self._reg_ids.append(self.bus.register_object("/MenuBar",
                                  self._menu_info.interfaces[0],
-                                 self._on_menu_call, self._get_menu_prop, None)
+                                 self._on_menu_call, self._get_menu_prop, None))
         GLib.idle_add(self._register)
 
     # ---------------------------------------------------------------- SNI
@@ -318,6 +326,29 @@ class Tray:
         except Exception as e:
             print("[tray] 弹出菜单失败: %s" % e, flush=True)
             return False
+
+    # ---------------------------------------------------------------- shutdown
+    def shutdown(self):
+        """退出前调用：先把图标置为 Passive 并注销/关闭连接，让面板立刻移除托盘图标。"""
+        try:
+            self.bus.emit_signal(None, "/StatusNotifierItem",
+                                 "org.kde.StatusNotifierItem", "NewStatus",
+                                 GLib.Variant("(s)", ("Passive",)))
+        except Exception:
+            pass
+        for rid in getattr(self, "_reg_ids", []):
+            try:
+                self.bus.unregister_object(rid)
+            except Exception:
+                pass
+        try:
+            self.bus.flush_sync(None)
+        except Exception:
+            pass
+        try:
+            self.bus.close_sync(None)
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- state
     def bump(self):

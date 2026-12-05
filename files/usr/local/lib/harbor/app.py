@@ -10,7 +10,7 @@
   python3 app.py                # 桌面窗口
   python3 app.py --server-only  # 调试：起一个临时 HTTP 服务(9099)供浏览器访问
 """
-import json, os, shlex, subprocess, sys, threading
+import json, os, shlex, subprocess, sys, threading, time
 from urllib import request as urlrequest
 from urllib.parse import urlparse
 
@@ -39,7 +39,7 @@ TUN_TEMPLATE = """{
 }""" % TUN_IF
 
 
-QUIT = {"fn": None}
+QUIT = {"fn": None, "tray": None}
 
 
 def request_quit(source="unknown"):
@@ -50,6 +50,13 @@ def request_quit(source="unknown"):
         sys.stderr.flush()
     except Exception:
         pass
+    tray = QUIT.get("tray")
+    if tray is not None and hasattr(tray, "shutdown"):
+        try:
+            tray.shutdown()
+        except Exception:
+            pass
+        time.sleep(0.35)  # 给面板处理 Unregistered 的时间，避免图标残留
     fn = QUIT.get("fn")
     if fn:
         try:
@@ -1014,6 +1021,7 @@ def run_gui():
             notify_ui=lambda: GLib.idle_add(js_eval, "window.__syncAll && window.__syncAll()"),
             reload_ui=reload_ui,
         )
+        QUIT["tray"] = state["tray"]
         ucm.register_script_message_handler("clash")
         ucm.connect("script-message-received::clash", on_msg)
         view.load_html(html, "file:///")
