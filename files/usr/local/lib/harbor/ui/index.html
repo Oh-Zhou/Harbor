@@ -492,6 +492,28 @@ async function loadProfiles(){
     const n=document.createElement('div');n.className='n';
     const b=document.createElement('b');b.textContent=p.name;n.appendChild(b);
     if(p.active){const t=document.createElement('span');t.className='badge';t.textContent='当前';n.appendChild(t);}
+    const inf=p.info||{};
+    const gb=n=>{
+      const b=Number(n)||0;
+      if(b>=1099511627776)return (b/1099511627776).toFixed(2)+' TB';
+      if(b>=1073741824)return (b/1073741824).toFixed(1)+' GB';
+      if(b>=1048576)return (b/1048576).toFixed(0)+' MB';
+      return (b/1024).toFixed(0)+' KB';
+    };
+    const box=document.createElement('div');
+    box.style.cssText='font-size:11.5px;color:var(--mut);margin-top:3px';
+    if(inf&&inf.total){
+      const used=(Number(inf.upload)||0)+(Number(inf.download)||0);
+      const left=Math.max(0,(Number(inf.total)||0)-used);
+      const pct=Math.min(100,Math.max(0,used/(Number(inf.total)||1)*100));
+      let exp='';
+      if(inf.expire){try{exp=' · 到期 '+new Date(inf.expire*1000).toLocaleDateString('zh-CN');}catch(e){}}
+      box.innerHTML='已用 '+gb(used)+' / '+gb(inf.total)+' · 剩 '+gb(left)+exp
+        +' <span style="display:inline-block;width:90px;height:5px;background:#2a3142;border-radius:3px;vertical-align:middle;margin-left:6px"><span style="display:block;height:5px;width:'+pct.toFixed(1)+'%;background:linear-gradient(90deg,#4f8cff,#22d3ee);border-radius:3px"></span></span>';
+    } else {
+      box.textContent='用量未知（点「用量」查询）';
+    }
+    n.appendChild(box);
     const ops=document.createElement('div');ops.className='v';
     const btn=(label,fn,cls)=>{const x=document.createElement('button');x.className='btn'+(cls?' '+cls:'');x.textContent=label;x.onclick=fn;return x};
     if(!p.active)ops.appendChild(btn('应用',async()=>{
@@ -514,6 +536,12 @@ async function loadProfiles(){
       });
       const cancel=btn('取消',()=>loadProfiles());
       n.append(inp,ok,cancel);
+    }));
+    ops.appendChild(btn('用量',async()=>{
+      toast('查询订阅用量…',3000);
+      const rr=await bridge('profile-usage',{name:p.name});
+      toast(rr&&rr.ok?'用量已更新':('查询失败：'+((rr&&rr.msg)||'')),3500);
+      await loadProfiles();
     }));
     ops.appendChild(btn('更新',async()=>{
       const rr=await runCoreAction('更新配置…','profile-update',{name:p.name});

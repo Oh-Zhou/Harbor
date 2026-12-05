@@ -190,7 +190,8 @@ def list_profiles():
     for ln in out.splitlines():
         parts = ln.split("|")
         if len(parts) == 2 and parts[0].strip():
-            items.append({"name": parts[0].strip(), "active": parts[1].strip() == "1"})
+            nm = parts[0].strip()
+            items.append({"name": nm, "active": parts[1].strip() == "1", "info": load_profile_info(nm)})
     return items
 
 
@@ -236,9 +237,43 @@ def compose_config(raw):
 
 
 def download_subscription(url, timeout=90):
+    """下载订阅，同时返回响应头（订阅商常在 Subscription-Userinfo 里放流量/到期）。"""
     req = urlrequest.Request(url, headers={"User-Agent": "clash-verge/v2.0.0"})
     with urlrequest.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+        body = r.read().decode("utf-8", "replace")
+        headers = {str(k).lower(): str(v) for k, v in (r.headers.items() or [])}
+    return body, headers
+
+
+def parse_userinfo(headers):
+    raw = headers.get("subscription-userinfo") or headers.get("subscription-user-info") or ""
+    info = {}
+    for part in raw.replace(",", ";").split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            k, v = k.strip().lower(), v.strip()
+            try:
+                info[k] = int(float(v))
+            except Exception:
+                pass
+    return info
+
+
+def save_profile_info(name, info):
+    try:
+        clashctl("profile-setinfo", name, stdin=json.dumps(info, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def load_profile_info(name):
+    try:
+        rc, out = clashctl("profile-getinfo", name)
+        if out.strip():
+            return json.loads(out)
+    except Exception:
+        pass
+    return {}
 
 
 def validate_subscription(text):
@@ -254,13 +289,14 @@ def activate_raw(raw):
 
 
 def profile_add(url, name):
-    raw = download_subscription(url)
+    raw, _hdrs = download_subscription(url)
     validate_subscription(raw)
     slug = slugify(name or urlparse_host(url))
     rc, out = clashctl("profile-save", slug, stdin=raw)
     if rc != 0:
         raise RuntimeError(out or "保存配置失败")
     clashctl("profile-seturl", slug, stdin=url)
+    save_profile_info(slug, parse_userinfo(_hdrs))
     ok, msg = activate_raw(raw)
     if ok:
         clashctl("profile-setactive", slug)
@@ -391,9 +427,10 @@ def action(cmd, data):
         if not url:
             return {"ok": False, "msg": "这个配置没有记录订阅链接"}
         try:
-            raw = download_subscription(url)
+            raw, hdrs = download_subscription(url)
             validate_subscription(raw)
             clashctl("profile-save", name, stdin=raw)
+            save_profile_info(name, parse_userinfo(hdrs))
             rc, active = clashctl("profile-active")
             if active.strip() == name:
                 ok, msg = activate_raw(raw)
@@ -401,6 +438,21 @@ def action(cmd, data):
             return {"ok": True, "msg": "已更新（未启用，切换后生效）"}
         except Exception as e:
             return {"ok": False, "msg": str(e)[:300]}
+    if cmd == "profile-usage":
+        name = str(data.get("name", "")).strip()
+        rc, url = clashctl("profile-geturl", name)
+        url = url.strip()
+        if not url:
+            return {"ok": False, "msg": "这个配置没有订阅链接"}
+        try:
+            _raw, hdrs = download_subscription(url)
+            info = parse_userinfo(hdrs)
+            save_profile_info(name, info)
+            if not info:
+                return {"ok": False, "msg": "订阅没有返回用量信息（服务商未提供）"}
+            return {"ok": True, "info": info}
+        except Exception as e:
+            return {"ok": False, "msg": str(e)[:200]}
     if cmd == "profile-rename":
         old_name = str(data.get("from", "")).strip()
         new_name = str(data.get("to", "")).strip()
