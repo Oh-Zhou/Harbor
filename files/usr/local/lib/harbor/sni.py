@@ -274,7 +274,29 @@ class Tray:
             invocation.return_value(None)
             return
         if method == "EventGroup":
-            invocation.return_value(GLib.Variant("(ai)", ([],)))
+            events, = params.unpack()
+            errors = []
+            for entry in events:
+                try:
+                    iid, event_id = entry[0], entry[1]
+                except Exception:
+                    continue
+                print("[tray] EventGroup id=%s event=%s" % (iid, event_id),
+                      file=__import__("sys").stderr, flush=True)
+                if event_id == "clicked":
+                    hit = False
+                    for it in self.items:
+                        if it.get("id") == iid and it.get("callback"):
+                            hit = True
+                            try:
+                                it["callback"]()
+                            except Exception as e:
+                                print("[tray] 菜单动作失败: %s" % e, flush=True)
+                                errors.append(iid)
+                            break
+                    if not hit:
+                        errors.append(iid)
+            invocation.return_value(GLib.Variant("(ai)", (errors,)))
             return
         if method == "AboutToShow":
             iid, = params.unpack()
