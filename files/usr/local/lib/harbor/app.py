@@ -538,7 +538,7 @@ def make_tray(win):
     try:
         sys.path.insert(0, HERE)
         import sni
-        tray = sni.Tray(items, on_activate=open_win)
+        tray = sni.Tray(items, on_activate=open_win, icon="harbor")
         print("[tray] 使用内置 SNI", file=sys.stderr, flush=True)
         return tray
     except Exception as e:
@@ -561,7 +561,7 @@ def make_tray(win):
         print("[tray] AppIndicator 不可用: %s" % e, file=sys.stderr, flush=True)
 
     # 3) 老式 XEmbed
-    icon = Gtk.StatusIcon.new_from_icon_name("preferences-system-network-proxy")
+    icon = Gtk.StatusIcon.new_from_icon_name("harbor")
     icon.set_tooltip_text("Harbor")
     menu = Gtk.Menu()
     sync_menu(menu, items, refresh, open_win)
@@ -615,6 +615,17 @@ def run_gui():
         win = Gtk.Window(application=app, title="Harbor")
         win.set_default_size(1150, 770)
         win.set_position(Gtk.WindowPosition.CENTER)
+        # 窗口/任务栏图标（主题里的 harbor，兜底用 svg 文件）
+        try:
+            win.set_icon_name("harbor")
+        except Exception:
+            pass
+        for _ic in ("/usr/local/share/icons/hicolor/scalable/apps/harbor.svg",):
+            try:
+                win.set_icon_from_file(_ic)
+                break
+            except Exception:
+                continue
 
         ucm = WebKit2.UserContentManager()
         view = WebKit2.WebView.new_with_user_content_manager(ucm)

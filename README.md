@@ -24,7 +24,7 @@ GTK3 + WebKit2，**不额外占用本地端口**（界面通过 WebKit JS 消息
 
 ```sh
 pkg install -y mihomo python312 py312-gobject3 webkit2-gtk_41
-pkg add -f harbor-1.0.0.pkg
+pkg add -f harbor-1.0.1.pkg
 
 # 首次装完执行一次（之后开机由 rc 服务自动做）：
 service harbor-fib start
@@ -61,7 +61,7 @@ sing-box version   # Tags: with_clash_api,with_gvisor,with_quic,with_utls
 ## 打包
 
 ```sh
-./build.sh          # 产物在 dist/harbor-1.0.0.pkg
+./build.sh          # 产物在 dist/harbor-1.0.1.pkg
 ```
 
 `build.sh` 会把 `/usr/local/bin/sing-box` 打进包里的 `/usr/local/libexec/harbor/sing-box`，面板 TUN 优先用这个自带版本，不影响系统里 ports 装的 sing-box。
