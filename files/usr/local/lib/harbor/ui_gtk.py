@@ -399,6 +399,7 @@ class NativeUI:
         groups = [g for g in proxies.values()
                   if g.get("all") and g["all"] and g.get("name") != "GLOBAL"]
         self.groups = groups
+        bodies = {}
         if not groups:
             self.grp_box.pack_start(self.label("还没有代理组（先去订阅页导入）", "mut"),
                                     False, False, 0)
@@ -430,7 +431,8 @@ class NativeUI:
                     best = d
             if best is not None:
                 head.pack_start(self.label("最快 %dms" % best, "mut"), False, False, 0)
-            tbtn = self.btn("测速", lambda _x=None, nm=name: self.test_group(nm))
+            tbtn = self.btn("测速", lambda _x=None, nm=name, b=None: None)
+            tbtn.connect("clicked", lambda _w, nm=name, bt=tbtn: self.test_group_ui(nm, bt))
             head.pack_start(tbtn, False, False, 0)
             holder.pack_start(head, False, False, 0)
 
@@ -472,7 +474,10 @@ class NativeUI:
 
             arrow.connect("clicked", on_toggle)
             self.grp_box.pack_start(holder, False, False, 0)
+            bodies[name] = body
         self.grp_box.show_all()
+        for gname, body_w in bodies.items():
+            body_w.set_visible(bool(self.expanded.get(gname)))
 
     def toggle_all_groups(self):
         want = not any(self.expanded.values()) if self.expanded else True
@@ -488,6 +493,24 @@ class NativeUI:
                 self.refresh_groups()
         self.call("api", {"path": "/proxies/" + group, "method": "PUT",
                           "body": {"name": name}}, done)
+
+    def test_group_ui(self, name, button):
+        button.set_label("测速中…")
+        button.set_sensitive(False)
+
+        def done(res):
+            button.set_sensitive(True)
+            if res.get("ok") and isinstance(res.get("delays"), dict) and res["delays"]:
+                button.set_label("测速")
+                self.delays.update(res["delays"])
+                self.expanded[name] = True
+                self._render_groups({g["name"]: g for g in self.groups})
+            else:
+                button.set_label("测速失败")
+                GLib.timeout_add(2500, lambda: (button.set_label("测速"), False)[1])
+                msg = res.get("msg") or "无响应"
+                print("[ui] 测速失败: %s" % msg, flush=True)
+        self.call("delay", {"group": name}, done)
 
     def test_group(self, name, expand=True):
         def done(res):
@@ -620,8 +643,13 @@ class NativeUI:
         self.refresh_state()
 
     def apply_profile(self, name):
-        self.call("api", {"path": "/configs", "method": "GET"}, lambda r: None)
-        self.call("profile-apply", {"name": name}, lambda r: self._after_profiles(r, "已切换到 " + name))
+        self.chip_status.set_text("切换配置中…（内核重启）")
+        self.lb_import.set_text("正在切换 " + name + " …")
+
+        def done(res):
+            self._after_profiles(res, "已切换到 " + name)
+            self.refresh_state()
+        self.call("profile-apply", {"name": name}, done)
 
     def usage_profile(self, name):
         self.call("profile-usage", {"name": name}, lambda r: self._after_profiles(r, "用量已更新"))
@@ -708,10 +736,17 @@ class NativeUI:
 
         def done(res):
             self.bt_import.set_sensitive(True)
-            self._after_profiles(res, "已导入并切换")
-            if res.get("ok"):
+            ok = bool(res.get("ok"))
+            print("[ui] 导入结果 ok=%s name=%s msg=%s" % (
+                ok, res.get("name"), str(res.get("msg"))[:120]), flush=True)
+            if ok:
                 self.en_url.set_text("")
                 self.en_name.set_text("")
+                self.lb_import.set_text("已导入「" + str(res.get("name") or "") + "」并切换")
+            else:
+                self.lb_import.set_text("导入失败：" + str(res.get("msg") or "")[:160])
+            self.refresh_profiles()
+            self.refresh_state()
         self.call("profile-add", {"url": url, "name": self.en_name.get_text().strip()}, done)
 
     # ---------------------------------------------------------------- 设置
@@ -768,11 +803,29 @@ class NativeUI:
             "已改为 %d" % port if r.get("ok") else ("失败：" + str(r.get("msg") or ""))))
 
     def toggle_sysproxy(self, state):
-        self.call("sysproxy", {"on": bool(state)}, lambda r: self.refresh_state())
+        want = bool(state)
+
+        def done(res):
+            got = bool(res.get("sysproxy"))
+            if got != want:
+                self.lb_port.set_text("系统代理切换失败（gsettings 未生效）")
+            self.refresh_state()
+        self.call("sysproxy", {"on": want}, done)
 
     def toggle_tun(self, state):
+        want = bool(state)
         self.chip_status.set_text("TUN 处理中…")
-        self.call("tun", {"on": bool(state)}, lambda r: self.refresh_state())
+
+        def done(res):
+            def recheck(tries=0):
+                on = bool(self.action("tun-state", {}).get("on"))
+                if on == want or tries >= 8:
+                    self.refresh_state()
+                    return False
+                GLib.timeout_add(500, lambda: recheck(tries + 1))
+                return False
+            GLib.timeout_add(800, recheck)
+        self.call("tun", {"on": want}, done)
 
     def toggle_lan(self, state):
         self.call("set-lan", {"on": bool(state)}, lambda r: self.refresh_state())
