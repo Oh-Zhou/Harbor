@@ -26,6 +26,8 @@ find "$ROOT/usr/local/lib/harbor" -type f -exec chmod 644 {} +
 chmod 644 "$ROOT/usr/local/etc/harbor/tun.json"
 find "$ROOT/usr/local/share/icons" -type f -exec chmod 644 {} +
 find "$ROOT/usr/local/share/applications" -type f -exec chmod 644 {} +
+find "$ROOT/usr/local/share/licenses" -type d -exec chmod 755 {} +
+find "$ROOT/usr/local/share/licenses" -type f -exec chmod 644 {} +
 chmod 644 "$ROOT/usr/local/share/applications/harbor.desktop"
 chmod 644 "$ROOT/etc/rc.conf.d/harbor_fib"
 chmod 440 "$ROOT/usr/local/etc/sudoers.d/27-harbor"

@@ -77,4 +77,11 @@ clashctl tun-stop
 
 ## 许可
 
-MIT
+- **Harbor 自身代码**（面板 / 脚本 / 图标 / 文档）：**MIT**，见 [LICENSE](LICENSE)
+- **包内打包的 sing-box 二进制**：**GPL-3.0-or-later**（含名称附加条款），
+  对应源码与构建参数见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- **mihomo**（运行时依赖，不打包）：GPL-3.0
+- **btop**（若使用汉化补丁）：Apache-2.0
+
+许可证全文放在 [`LICENSES/`](LICENSES/) 目录，随包安装在
+`/usr/local/share/licenses/harbor/`。

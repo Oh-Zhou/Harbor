@@ -6,7 +6,7 @@ maintainer: Pikabom
 www: https://github.com/pikabom/harbor
 prefix: /usr/local
 categories: [net, sysutils]
-licenses: [MIT]
+licenses: [MIT, GPLv3]
 desc: |
   Harbor：FreeBSD 上的 mihomo/clash 图形管理面板（GTK3 + WebKit2，无额外端口）。
   功能：节点切换、订阅管理、端口/局域网设置、系统代理、TUN 透明代理、托盘菜单。
