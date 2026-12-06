@@ -415,6 +415,14 @@ def save_profile_info(name, info):
 
 
 def load_profile_info(name):
+    # .info 文件是 root 写但 644 可读，直接读省一次 sudo 子进程；失败再回退 clashctl
+    try:
+        with open(os.path.join(PROF_DIR, name + ".info"), "r", errors="replace") as f:
+            t = f.read().strip()
+        if t:
+            return json.loads(t)
+    except Exception:
+        pass
     try:
         rc, out = clashctl("profile-getinfo", name)
         if out.strip():
@@ -545,25 +553,18 @@ def traffic_tick():
     if not r.get("ok"):
         return {"ok": False, "msg": r.get("msg")}
     d = r.get("data") or {}
+    conns = d.get("connections") or []
     tot_up = tot_down = 0
-    for c in d.get("connections") or []:
-        up = down = 0
-        for key in ("upload", "download"):
-            v = c.get(key)
-            if isinstance(v, (int, float)):
-                if key == "upload":
-                    up = v
-                else:
-                    down = v
-        # mihomo 的结构是 {"up": n, "down": n} 或直接数字，两种都兜住
-        for blk in (c.get("download"), c.get("upload")):
-            if isinstance(blk, dict):
-                if blk is c.get("upload"):
-                    up = blk.get("total", blk.get("up", 0)) or 0
-                else:
-                    down = blk.get("total", blk.get("down", 0)) or 0
-        tot_up += up
-        tot_down += down
+    for c in conns:
+        u, dn = c.get("upload"), c.get("download")
+        if isinstance(u, dict):
+            u = u.get("total", 0)
+        if isinstance(dn, dict):
+            dn = dn.get("total", 0)
+        if isinstance(u, (int, float)):
+            tot_up += u
+        if isinstance(dn, (int, float)):
+            tot_down += dn
     now = time.time()
     up_s = down_s = 0
     if TRAFFIC["t"] > 0 and now > TRAFFIC["t"]:
@@ -573,7 +574,32 @@ def traffic_tick():
     TRAFFIC.update({"up": tot_up, "down": tot_down, "t": now})
     return {"ok": True, "up": up_s, "down": down_s,
             "mem": d.get("memory") or 0,
-            "conns": len(d.get("connections") or [])}
+            "conns": len(conns)}
+
+
+def ui_state():
+    """一次调用返回面板所需的全部状态（合并 state + tun-state + /configs）。"""
+    cfg = api_request("GET", "/configs")
+    online = bool(cfg.get("ok"))
+    cd = (cfg.get("data") or {}) if online else {}
+    allow = False
+    for ln in read_config().splitlines():
+        if not ln.startswith((" ", "\t")) and ln.startswith("allow-lan:"):
+            allow = "true" in ln.lower()
+            break
+    return {
+        "ok": True,
+        "online": online,
+        "sysproxy": sysproxy_state(),
+        "autostart": autostart_state(),
+        "lan": lan_ip(),
+        "allow_lan": allow,
+        "port": cd.get("mixed-port") or cd.get("port") or get_mixed_port(),
+        "mode": cd.get("mode") or "rule",
+        "tun": tun_running(),
+        "rss": core_rss(),
+        "config": config_path() or "",
+    }
 
 
 def action(cmd, data):
@@ -594,6 +620,8 @@ def action(cmd, data):
             "rss": core_rss(),
             "config": config_path() or "",
         }
+    if cmd == "ui-state":
+        return ui_state()
     if cmd == "autostart":
         try:
             autostart_set(bool(data.get("on")))
