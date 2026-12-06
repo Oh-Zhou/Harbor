@@ -1,21 +1,14 @@
 #!/usr/bin/env python3
-"""Harbor —— 内嵌 WebKit 的桌面外壳（FreeBSD，无额外端口版）
+"""Harbor 后端（FreeBSD）：面板/托盘动作层 + 订阅管理 + 内核控制。
 
-设计要点：
-- 不占用额外端口：界面通过 WebKit 的 JS 消息桥直接和 Python 通信
-- 数据（节点/模式/流量）由页面直接请求内核 Clash API (127.0.0.1:9090)
-- 特权操作（重启内核、导入订阅、系统代理、改配置）通过消息桥在后台线程交给 Python 执行
-
-启动:
-  python3 app.py                # 桌面窗口
-  python3 app.py --server-only  # 调试：起一个临时 HTTP 服务(9099)供浏览器访问
+界面在 ui_gtk.py（原生 GTK3）。这里提供 action(cmd, data) 给界面调用，
+所有特权操作通过加密的 sudo 白名单（clashctl）执行。
 """
-import json, os, shlex, subprocess, sys, threading, time
+import json, os, re, shlex, subprocess, sys, threading, time
 from urllib import request as urlrequest
 from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-UI_DIR = os.path.join(HERE, "ui")
 API = "http://127.0.0.1:9090"
 CFG_CANDIDATES = ("/usr/local/etc/mihomo/config.yaml", "/usr/local/etc/sing-box/config.json")
 TUN_DIR = "/usr/local/etc/harbor"
@@ -626,23 +619,96 @@ def traffic_tick():
             "conns": len(conns)}
 
 
+LAN_NAME = "harbor-lan"
+LAN_PORT_DEFAULT = 7892
+
+
+def _strip_top_block(text, key):
+    """删掉一个顶层 YAML 块（key: 及其缩进内容）。"""
+    out, skipping = [], False
+    for ln in text.splitlines():
+        if ln and not ln.startswith((" ", "\t")) and not ln.lstrip().startswith("#"):
+            skipping = (ln.split(":", 1)[0].strip() == key)
+            if skipping:
+                continue
+        if skipping:
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+def config_lan():
+    """返回 (是否开启, 端口)。以 config.yaml 里的 harbor-lan 监听器为准。"""
+    text = read_config()
+    if ("name: " + LAN_NAME) not in text and ("name: \"%s\"" % LAN_NAME) not in text:
+        return False, LAN_PORT_DEFAULT
+    port = LAN_PORT_DEFAULT
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.strip() != "- name: " + LAN_NAME and ln.strip() != '- name: "%s"' % LAN_NAME:
+            continue
+        for j in range(i + 1, len(lines)):
+            if lines[j].strip().startswith("- "):      # 下一个监听器，停止
+                break
+            m = re.match(r"\s*port:\s*(\d+)", lines[j])
+            if m:
+                port = int(m.group(1))
+                break
+        break
+    return True, port
+
+
+def apply_lan(on, port=None):
+    """开启/关闭局域网代理：独立监听器绑 0.0.0.0，本机 mixed-port 保持只监听 127.0.0.1。"""
+    cur_on, cur_port = config_lan()
+    port = int(port or cur_port or LAN_PORT_DEFAULT)
+    if not (1024 < port < 65535):
+        return False, "局域网端口范围需在 1025-65534"
+    text = _strip_top_block(read_config(), "listeners")
+    out = []
+    for ln in text.splitlines():
+        k = ln.split(":", 1)[0].strip()
+        if not ln.startswith((" ", "\t")) and k == "allow-lan":
+            out.append("allow-lan: %s" % ("true" if on else "false"))
+            continue
+        if not ln.startswith((" ", "\t")) and k == "bind-address":
+            out.append("bind-address: '127.0.0.1'")
+            continue
+        out.append(ln)
+    content = "\n".join(out).rstrip() + "\n"
+    if on:
+        content += (
+            "\n# 局域网代理监听器（由 Harbor 管理，删除此段即关闭）\n"
+            "listeners:\n"
+            "  - name: %s\n"
+            "    type: mixed\n"
+            "    port: %d\n"
+            "    listen: 0.0.0.0\n"
+            "    udp: true\n" % (LAN_NAME, port)
+        )
+    rc, o = clashctl("write-config", stdin=content)
+    if rc != 0:
+        return False, (o or "写入配置失败")[-200:]
+    ok, msg = restart_core()
+    if not ok:
+        return False, msg
+    return True, ""
+
+
 def ui_state():
     """一次调用返回面板所需的全部状态（合并 state + tun-state + /configs）。"""
     cfg = api_request("GET", "/configs")
     online = bool(cfg.get("ok"))
     cd = (cfg.get("data") or {}) if online else {}
-    allow = False
-    for ln in read_config().splitlines():
-        if not ln.startswith((" ", "\t")) and ln.startswith("allow-lan:"):
-            allow = "true" in ln.lower()
-            break
+    lan_on, lan_port = config_lan()
     return {
         "ok": True,
         "online": online,
         "sysproxy": sysproxy_state(),
         "autostart": autostart_state(),
         "lan": lan_ip(),
-        "allow_lan": allow,
+        "allow_lan": lan_on,
+        "lan_port": lan_port,
         "port": cd.get("mixed-port") or cd.get("port") or get_mixed_port(),
         "mode": cd.get("mode") or "rule",
         "tun": tun_running(),
@@ -826,62 +892,26 @@ def action(cmd, data):
         return {"ok": ok, "port": port, "msg": msg}
     if cmd == "set-lan":
         on = bool(data.get("on"))
-        save_yaml_top({
-            "allow-lan": "true" if on else "false",
-            "bind-address": '"0.0.0.0"' if on else "'127.0.0.1'",
-        })
-        ok, msg = restart_core()
-        return {"ok": ok, "lan": on, "ip": lan_ip(), "msg": msg}
+        port = data.get("port")
+        ok, msg = apply_lan(on, port)
+        cur_on, cur_port = config_lan()
+        return {"ok": ok, "lan": cur_on, "port": cur_port,
+                "ip": lan_ip(), "msg": msg}
+    if cmd == "set-lan-port":
+        try:
+            port = int(data.get("port"))
+            if not (1024 < port < 65535):
+                raise ValueError
+        except Exception:
+            return {"ok": False, "msg": "局域网端口范围需在 1025-65534"}
+        was_on, _old = config_lan()
+        if not was_on:
+            return {"ok": False, "msg": "请先打开「局域网代理」"}
+        ok, msg = apply_lan(True, port)
+        cur_on, cur_port = config_lan()
+        return {"ok": ok, "lan": cur_on, "port": cur_port,
+                "ip": lan_ip(), "msg": msg}
     return {"ok": False, "msg": "未知操作"}
-
-
-def make_server():
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from urllib.parse import urlparse
-
-    class H(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def log_message(self, *a):
-            pass
-
-        def _send(self, code, body=b"", ct="text/html; charset=utf-8"):
-            if isinstance(body, str):
-                body = body.encode()
-            self.send_response(code)
-            self.send_header("Content-Type", ct)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self):
-            p = urlparse(self.path).path
-            if p in ("/", "/index.html"):
-                with open(os.path.join(UI_DIR, "index.html"), "rb") as f:
-                    return self._send(200, f.read())
-            if p.startswith("/sys/"):
-                return self._send(200, json.dumps(action(p[5:], {}), ensure_ascii=False), "application/json")
-            f = os.path.normpath(os.path.join(UI_DIR, p.lstrip("/")))
-            if f.startswith(UI_DIR) and os.path.isfile(f):
-                with open(f, "rb") as fh:
-                    return self._send(200, fh.read())
-            return self._send(404, "not found")
-
-        def do_POST(self):
-            p = urlparse(self.path).path
-            n = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(n) if n else b"{}"
-            if p.startswith("/sys/"):
-                try:
-                    data = json.loads(body or b"{}")
-                except Exception:
-                    data = {}
-                return self._send(200, json.dumps(action(p[5:], data), ensure_ascii=False), "application/json")
-            return self._send(404, "not found")
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 9099), H)
-    print("调试模式: http://127.0.0.1:9099/")
-    srv.serve_forever()
 
 
 def make_tray(win, view=None, notify_ui=None, reload_ui=None):
@@ -1034,211 +1064,6 @@ def sync_menu(menu, items, refresh, open_win):
         menu.append(w)
 
 
-def run_gui():
-    import gi
-    gi.require_version("Gtk", "3.0")
-    # FreeBSD 上 WebKit2GTK 可能是 4.1（现代版本）或 4.0（较旧包）
-    for _ver in ("4.1", "4.0"):
-        try:
-            gi.require_version("WebKit2", _ver)
-            break
-        except ValueError:
-            continue
-    from gi.repository import Gtk, WebKit2, GLib, Gio
-
-    with open(os.path.join(UI_DIR, "index.html"), "rb") as f:
-        html = f.read().decode("utf-8")
-
-    minimized = "--minimized" in sys.argv
-    state = {"win": None, "view": None, "tray": None, "first_activate": True}
-
-    def build(app, show=True):
-        win = Gtk.Window(application=app, title="Harbor")
-        win.set_default_size(1150, 770)
-        win.set_position(Gtk.WindowPosition.CENTER)
-        # 窗口/任务栏图标（主题里的 harbor，兜底用 svg 文件）
-        try:
-            win.set_icon_name("harbor")
-        except Exception:
-            pass
-        for _ic in ("/usr/local/share/icons/hicolor/scalable/apps/harbor.svg",):
-            try:
-                win.set_icon_from_file(_ic)
-                break
-            except Exception:
-                continue
-
-        ucm = WebKit2.UserContentManager()
-        view = WebKit2.WebView.new_with_user_content_manager(ucm)
-        state["view"] = view
-        settings = view.get_settings()
-        settings.set_allow_universal_access_from_file_urls(True)
-        settings.set_enable_developer_extras(True)
-        try:  # FreeBSD 上 WebKit 的硬件合成容易段错误，强制软件渲染
-            settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
-        except Exception:
-            pass
-
-        def js_eval(script):
-            try:
-                if hasattr(view, "evaluate_javascript"):
-                    view.evaluate_javascript(script, -1, None, None, None, None)
-                else:
-                    view.run_javascript(script, None, None, None)
-            except Exception:
-                try:
-                    view.run_javascript(script, None, None, None)
-                except Exception:
-                    pass
-            return False
-
-        def on_msg(manager, js_result):
-            payload = None
-            for get in (lambda o: o.get_js_value().to_string(), lambda o: o.to_string()):
-                try:
-                    payload = get(js_result)
-                    break
-                except Exception:
-                    continue
-            try:
-                req = json.loads(payload) if payload else {}
-            except Exception:
-                req = {}
-            rid, cmd, data = req.get("id"), req.get("cmd", ""), req.get("data") or {}
-            if not cmd:
-                print("[bridge] 无法解析消息: %r" % (payload,), file=sys.stderr, flush=True)
-
-            def worker():
-                try:
-                    res = action(cmd, data)
-                except Exception as e:
-                    res = {"ok": False, "msg": str(e)}
-                if cmd in ("mode", "sysproxy", "tun", "restart", "tray-sync", "set-port"):
-                    tr = state.get("tray")
-                    if tr is not None and hasattr(tr, "_harbor_refresh"):
-                        tr._harbor_refresh()
-                script = "window.__bridgeReply && window.__bridgeReply(%s, %s)" % (
-                    json.dumps(rid), json.dumps(res, ensure_ascii=False))
-                GLib.idle_add(js_eval, script)
-
-            threading.Thread(target=worker, daemon=True).start()
-
-        def _on_webkit_terminated(view, reason):
-            print("[webkit] 渲染进程退出: %s，1 秒后重载" % reason, file=sys.stderr, flush=True)
-            def _reload():
-                try:
-                    view.load_html(html, "file:///")
-                except Exception:
-                    pass
-                return False
-            GLib.timeout_add(1000, _reload)
-
-        try:
-            view.connect("web-process-terminated", _on_webkit_terminated)
-        except Exception:
-            pass
-
-        # 确保窗口激活与点击时 WebView 拿到 GTK 键盘焦点，中文输入法和快捷键正常送达输入框
-        try:
-            view.connect("load-changed", lambda v, ev: v.grab_focus())
-            view.connect("map", lambda v: v.grab_focus())
-            view.connect("button-press-event",
-                         lambda v, _e: (v.grab_focus() if not v.has_focus() else None, False)[1])
-            win.connect("focus-in-event", lambda _w, _e: (view.grab_focus(), False)[1])
-        except Exception:
-            pass
-
-        def reload_ui():
-            """整页重载：强制 WebKit 重新绘制（hide→show 后画面残留时兜底）。"""
-            def _do():
-                try:
-                    view.load_html(html, "file:///")
-                except Exception:
-                    pass
-                return False
-            GLib.idle_add(_do)
-
-        def _force_repaint(*_a):
-            # FreeBSD/WebKit(无合成模式) 在窗口 hide→show 后经常不重绘，
-            # 表现为窗口里是关掉前屏幕的残留画面。这里多次强制 queue_draw。
-            def _paint():
-                try:
-                    view.queue_draw()
-                    gw = view.get_window()
-                    if gw is not None:
-                        gw.invalidate_rect(None, True)
-                except Exception:
-                    pass
-                return False
-            _paint()
-            for _ms in (80, 250, 600):
-                GLib.timeout_add(_ms, _paint)
-            return False
-
-        win.connect("show", _force_repaint)
-        win.connect("map", _force_repaint)
-
-        state["tray"] = make_tray(
-            win, view=view,
-            notify_ui=lambda: GLib.idle_add(js_eval, "window.__syncAll && window.__syncAll()"),
-            reload_ui=reload_ui,
-        )
-        QUIT["tray"] = state["tray"]
-        ucm.register_script_message_handler("clash")
-        ucm.connect("script-message-received::clash", on_msg)
-        view.load_html(html, "file:///")
-        win.add(view)
-
-        # 关闭窗口 = 收进后台，进程继续跑（再点桌面图标会唤出窗口）
-        win.connect("delete-event", lambda w, e: (w.hide(), True)[1])
-        if show:
-            win.show_all()
-        else:
-            view.show()
-        return win
-
-    app = Gtk.Application(application_id="org.harbor.app",
-                          flags=Gio.ApplicationFlags.FLAGS_NONE)
-
-    def _quit_impl():
-        try:
-            if state.get("win") is not None:
-                state["win"].hide()
-                state["win"].destroy()
-        except Exception:
-            pass
-        try:
-            app.quit()
-        except Exception:
-            pass
-
-    QUIT["fn"] = _quit_impl
-
-    def on_activate(a):
-        first = state["first_activate"]
-        state["first_activate"] = False
-        if state["win"] is None:
-            state["win"] = build(a, show=not (first and minimized))
-            if first and minimized:
-                return
-        state["win"].show()
-        state["win"].present()
-        try:
-            if not state["win"].get_size()[0] or state["win"].get_size()[0] < 900:
-                state["win"].resize(1080, 740)
-        except Exception:
-            pass
-        if state["view"] is not None:
-            try:
-                state["view"].grab_focus()
-                state["view"].queue_draw()
-            except Exception:
-                pass
-
-    app.connect("activate", on_activate)
-    app.run(sys.argv[:1])
-
-
 def run_native_gui():
     """原生 GTK 界面（默认）。不再依赖 WebKit 的渲染/网络。"""
     import gi
@@ -1311,9 +1136,4 @@ def run_native_gui():
 
 
 if __name__ == "__main__":
-    if "--server-only" in sys.argv:
-        make_server()
-    elif "--webkit" in sys.argv:
-        run_gui()
-    else:
-        run_native_gui()
+    run_native_gui()

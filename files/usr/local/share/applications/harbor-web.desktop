@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Harbor (网页面板)
-Name[zh_CN]=Harbor (网页面板)
-Comment=用 Firefox 打开 Harbor 面板（内嵌 WebKit 不重绘时的替代方案）
-Exec=/usr/local/bin/harbor-web
-Icon=harbor
-Terminal=false
-Categories=Network;System;

@@ -869,6 +869,17 @@ class NativeUI:
         sys_eb, sys_panel = self.panel("panel", spacing=6)
         sys_panel.pack_start(self.label("系统", "h2"), False, False, 0)
         self.sw_lan = self._switch_row("允许局域网设备使用本机代理", sys_panel, self.toggle_lan)
+        lanrow = Gtk.Box(spacing=6)
+        lanrow.set_margin_start(2)
+        lanrow.pack_start(self.label("局域网端口", "mut"), False, False, 0)
+        self.en_lanport = Gtk.Entry()
+        self.en_lanport.set_width_chars(8)
+        self.en_lanport.connect("activate", lambda _e: self.save_lan_port())
+        lanrow.pack_start(self.en_lanport, False, False, 0)
+        lanrow.pack_start(self.btn("保存", self.save_lan_port), False, False, 0)
+        self.lb_lanaddr = self.label("", "mut")
+        lanrow.pack_start(self.lb_lanaddr, False, False, 0)
+        sys_panel.pack_start(lanrow, False, False, 0)
         sys_panel.pack_start(Gtk.Separator(), False, False, 0)
         self.sw_sys2 = self._switch_row("系统代理", sys_panel, self.toggle_sysproxy)
         sys_panel.pack_start(Gtk.Separator(), False, False, 0)
@@ -925,7 +936,31 @@ class NativeUI:
         self.call("tun", {"on": want}, done)
 
     def toggle_lan(self, state):
-        self.call("set-lan", {"on": bool(state)}, lambda r: self.refresh_state())
+        on = bool(state)
+
+        def done(res):
+            if not res.get("ok"):
+                self.lb_port.set_text("局域网代理设置失败：" + str(res.get("msg") or "")[:80])
+            self.refresh_state()
+        self.call("set-lan", {"on": on}, done)
+
+    def save_lan_port(self):
+        try:
+            port = int(self.en_lanport.get_text().strip())
+            if not (1024 < port < 65535):
+                raise ValueError
+        except Exception:
+            self.lb_port.set_text("局域网端口无效（1025-65534）")
+            return
+        self.lb_port.set_text("正在应用局域网端口 %d…" % port)
+
+        def done(res):
+            if res.get("ok"):
+                self.lb_port.set_text("局域网端口已改为 %d" % port)
+            else:
+                self.lb_port.set_text("设置失败：" + str(res.get("msg") or "")[:100])
+            self.refresh_state()
+        self.call("set-lan-port", {"port": port}, done)
 
     def toggle_autostart(self, state):
         self.call("autostart", {"on": bool(state)}, lambda r: self.refresh_state())
@@ -963,7 +998,16 @@ class NativeUI:
                 b.set_active(k == mode)
             if not self.en_port.has_focus():
                 self.en_port.set_text(str(res.get("port") or 7890))
-            self.lb_lanip.set_text("本机 IP " + (res.get("lan") or "-"))
+            lan_port = res.get("lan_port")
+            self.lan_on = bool(res.get("allow_lan"))
+            if lan_port and not self.en_lanport.has_focus():
+                self.en_lanport.set_text(str(lan_port))
+            ip = res.get("lan") or "-"
+            self.lb_lanip.set_text("本机 IP " + ip)
+            if self.lan_on and lan_port:
+                self.lb_lanaddr.set_text("其他设备用 %s : %s" % (ip, lan_port))
+            else:
+                self.lb_lanaddr.set_text("（局域网代理未开启）")
             self.lb_core.set_text("内核在线 · 端口 %s" % (res.get("port") or ""))
             self.lb_cfg.set_text("配置文件 " + (res.get("config") or "-"))
             self.foot.set_text("内核在线 · 端口 %s" % (res.get("port") or ""))
