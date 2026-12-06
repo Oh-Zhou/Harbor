@@ -351,6 +351,15 @@ def compose_config(raw):
         "external-controller-cors:",
         '  allow-origins: ["*"]',
         "  allow-private-network: true",
+        # TUN 抓到的是纯 IP 流量，必须嗅探 SNI 才能匹配域名规则
+        "sniffer:",
+        "  enable: true",
+        "  sniff:",
+        "    TLS:",
+        "      ports: [443, 8443]",
+        "    HTTP:",
+        "      ports: [80, 8080-8880]",
+        "      override-destination: true",
     ]
     return "\n".join(out).rstrip() + "\n\n" + "\n".join(block) + "\n"
 

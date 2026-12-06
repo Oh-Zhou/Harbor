@@ -73,6 +73,14 @@ external-controller-cors:
   allow-private-network: true
 proxies: []
 proxy-groups: []
+sniffer:
+  enable: true
+  sniff:
+    TLS:
+      ports: [443, 8443]
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
 rules:
   - MATCH,DIRECT
 YAML
