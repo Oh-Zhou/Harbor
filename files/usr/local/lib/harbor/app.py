@@ -221,6 +221,46 @@ def autostart_set(on):
             os.remove(AUTOSTART_FILE)
 
 
+# 自定义端口贯通：Harbor 改端口后，把端口记到一个用户可读文件，
+# Chromium 启动包装每次读它；Firefox 的 user.js 同步重写（下次启动生效）。
+PORT_FILE = os.path.expanduser("~/.config/harbor/proxy-port")
+FIREFOX_GLOB = os.path.expanduser("~/.config/mozilla/firefox/*.default-release")
+
+
+def remember_port(port):
+    try:
+        os.makedirs(os.path.dirname(PORT_FILE), exist_ok=True)
+        with open(PORT_FILE, "w") as f:
+            f.write(str(int(port)))
+    except Exception:
+        pass
+    _sync_firefox_port(int(port))
+
+
+def _sync_firefox_port(port):
+    import glob
+    for prof in glob.glob(FIREFOX_GLOB):
+        uj = os.path.join(prof, "user.js")
+        try:
+            with open(uj, "w") as f:
+                f.write(
+                    '// Harbor：让 Firefox 走本机 mihomo 代理（端口随 Harbor 设置）\n'
+                    'user_pref("network.proxy.type", 1);\n'
+                    'user_pref("network.proxy.http", "127.0.0.1");\n'
+                    'user_pref("network.proxy.http_port", %d);\n'
+                    'user_pref("network.proxy.ssl", "127.0.0.1");\n'
+                    'user_pref("network.proxy.ssl_port", %d);\n'
+                    'user_pref("network.proxy.socks", "127.0.0.1");\n'
+                    'user_pref("network.proxy.socks_port", %d);\n'
+                    'user_pref("network.proxy.socks_remote_dns", true);\n'
+                    'user_pref("network.proxy.no_proxies_on", '
+                    '"localhost, 127.0.0.1, ::1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12");\n'
+                    % (port, port, port)
+                )
+        except Exception:
+            pass
+
+
 def restart_core():
     rc, out = sh("sudo -n /usr/local/bin/clashctl restart 2>&1", 90)
     return rc == 0, out.strip()[-300:]
@@ -772,6 +812,8 @@ def action(cmd, data):
             tun_ok, tun_msg = tun_start()
             if not tun_ok:
                 msg = (msg + "；TUN 重启失败: " + tun_msg).strip()
+        if ok:
+            remember_port(port)
         return {"ok": ok, "port": port, "msg": msg}
     if cmd == "set-lan":
         on = bool(data.get("on"))
@@ -1226,6 +1268,7 @@ def run_native_gui():
                 continue
         ui = ui_gtk.NativeUI(win, action, request_quit)
         state["ui"] = ui
+        remember_port(get_mixed_port())
         state["tray"] = make_tray(
             win, view=None,
             notify_ui=lambda: GLib.idle_add(ui.reload_all),
