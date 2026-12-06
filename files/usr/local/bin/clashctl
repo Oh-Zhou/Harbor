@@ -116,7 +116,14 @@ case "$1" in
       ifconfig tun9 >/dev/null 2>&1 || break
       i=$((i+1)); sleep 0.2
     done
-    ifconfig tun9 destroy >/dev/null 2>&1
+    # 只在没有进程持有 tun 时才销毁（否则可能在内核里死锁），失败就复用现有接口
+    if ! pgrep -f "sing-box run -c $TUN_CFG" >/dev/null 2>&1; then
+      ifconfig tun9 destroy >/dev/null 2>&1 &
+      DESTROY_PID=$!
+      i=0
+      while [ $i -lt 10 ] && kill -0 $DESTROY_PID 2>/dev/null; do i=$((i+1)); sleep 0.2; done
+      kill -9 $DESTROY_PID 2>/dev/null
+    fi
     route delete -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
     route delete -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
     # 系统 mihomo 的 rc 未打补丁时先打补丁并重启（内置 harbor-core 本来就在 FIB1）
@@ -193,9 +200,21 @@ PY
     route delete -net 0.0.0.0/1 172.19.0.1 >/dev/null 2>&1
     route delete -net 128.0.0.0/1 172.19.0.1 >/dev/null 2>&1
     pkill -f "sing-box run -c $TUN_CFG" 2>/dev/null
+    # sing-box 在 FreeBSD 上经常 TERM 后不退出（日志 "did not close!"），
+    # 必须等一下再 KILL，否则 tun9 一直被占用、残留进程持续占据网卡。
+    i=0
+    while [ $i -lt 25 ] && pgrep -f "sing-box run -c $TUN_CFG" >/dev/null 2>&1; do
+      i=$((i+1)); sleep 0.2
+    done
+    if pgrep -f "sing-box run -c $TUN_CFG" >/dev/null 2>&1; then
+      pkill -9 -f "sing-box run -c $TUN_CFG" 2>/dev/null
+      sleep 1
+    fi
     rm -f /var/run/clash-tun.pid
-    sleep 1
-    ifconfig tun9 destroy >/dev/null 2>&1
+    # 注意：这里**不能**执行 ifconfig tun9 destroy。
+    # FreeBSD 上若 sing-box 卡在 T/D 状态仍持有 tun 引用，destroy 会永久阻塞在
+    # 不可中断的内核等待里（实测会堆出多个 D 状态 ifconfig，只能重启清掉）。
+    # 留着 tun9 无害：没有分流路由就不会接管流量，下次 tun-start 直接复用。
     echo stopped ;;
   tun-state)
     TUN_CFG=/usr/local/etc/harbor/tun.json
